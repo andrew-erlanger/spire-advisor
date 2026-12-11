@@ -170,17 +170,29 @@ public sealed partial class ObsEncoder
         for (int i = 0; i < pPws.Count; i++)
         {
             PowerModel pw = pPws[i];
+#if !STS2_V0111
             if (pw is YahPower yah && yah.Amount > 0)
             {
+#if STS2_V0115
                 // v0.115.0: YahPower triggers on every arrow dislodged (no longer once per turn).
                 ctx.YahArmed = true;
                 ctx.YahAmt += yah.Amount;
+#else
+                bool trig = yah.GetInternalData<YahPower.Data>()?.triggeredThisTurn ?? false;
+                if (!trig)
+                {
+                    ctx.YahArmed = true;
+                    ctx.YahAmt += yah.Amount;
+                }
+#endif
             }
             else if (pw is CompostPower comp && comp.Amount > 0)
             {
                 ctx.CompostAmt += comp.Amount;
             }
-            else if (pw is OrbitPower orb && orb.Amount > 0 && ctx.OrbitAmt == 0)
+            else
+#endif
+            if (pw is OrbitPower orb && orb.Amount > 0 && ctx.OrbitAmt == 0)
             {
                 OrbitPower.Data? od = orb.GetInternalData<OrbitPower.Data>();
                 ctx.OrbitAmt = orb.Amount;
@@ -289,6 +301,7 @@ public sealed partial class ObsEncoder
                 continue;
             }
             IReadOnlyList<PowerModel> epws = enemies[ei].Powers;
+#if !STS2_V0111
             for (int pi = 0; pi < epws.Count; pi++)
             {
                 if (epws[pi] is ImpaledPower imp)
@@ -311,6 +324,7 @@ public sealed partial class ObsEncoder
                     }
                 }
             }
+#endif
         }
 
         bool hasPullCard = false;
@@ -325,6 +339,7 @@ public sealed partial class ObsEncoder
             {
                 continue;
             }
+#if !STS2_V0111
             if (cm is Wrest || cm is Uproot || cm is Recall)
             {
                 cardInfo[ci].IsPullArrow = true;
@@ -360,8 +375,8 @@ public sealed partial class ObsEncoder
                 cardInfo[ci].IsChoFirmZeroArrow = true;
                 cardInfo[ci].ChoFirmExtraBlk = _calcCards[ci].BlockSingle * _calcCards[ci].ReplayMult;
             }
+#endif
         }
-
         bool hasDynRes = (ctx.AnyFoeImpaledMy && (hasPullCard || hasEpicCard))
             || (ctx.AnyFoeImpaledAny && hasBowSmack)
             || hasEnergySkill
@@ -565,7 +580,11 @@ public sealed partial class ObsEncoder
         int mod0 = (int)Math.Max(0m, _hooks.ModifyBlock(_cs!, player.Creature, rawOwn, ownProps, card, null));
         int mod1 = (int)Math.Max(0m, _hooks.ModifyBlock(_cs!, player.Creature, rawOwn + extraDex, ownProps, card, null));
         int delta = Math.Max(0, mod1 - mod0);
+#if STS2_V0111
+        int gains = 1;
+#else
         int gains = card is ChoLimbs || (card is ChoFirm && curArrows > 0) ? 2 : 1;
+#endif
         return baseBlk + delta * gains * c.ReplayMult;
     }
 
@@ -1645,8 +1664,11 @@ public sealed partial class ObsEncoder
         bool isOstyAtk = false;
         foreach (CardTag tag in c.Tags)
         {
+#if !STS2_V0111
             if (tag == CardTag.Shoot) usesArrow = true;
-            else if (tag == CardTag.OstyAttack) isOstyAtk = true;
+            else
+#endif
+            if (tag == CardTag.OstyAttack) isOstyAtk = true;
         }
         if (usesArrow && arrows <= 0) return false;
         if (ostyMissing && (isOstyAtk || c is Sacrifice)) return false;
@@ -1678,7 +1700,11 @@ public sealed partial class ObsEncoder
         if (!hasOwn) return 0;
         decimal adj = (extraDex > 0 && ownProps.IsPoweredCardOrMonsterMoveBlock()) ? rawOwn + extraDex : rawOwn;
         int blk = (int)Math.Max(0m, _hooks.ModifyBlock(_cs!, player.Creature, adj, ownProps, c, null));
+#if STS2_V0111
+        int gains = 1;
+#else
         int gains = (c is ChoLimbs || (c is ChoFirm && _calc5Arrows > 0)) ? 2 : 1;
+#endif
         return blk * gains * playsCount;
     }
 
@@ -1712,14 +1738,22 @@ public sealed partial class ObsEncoder
             props = cdv.Props;
             isOsty = cdv.IsFromOsty;
             dealer = isOsty ? player.Osty : player.Creature;
+#if STS2_V0111
+            isArrow = false;
+#else
             isArrow = props.HasFlag(ValueProp.FromArrow);
+#endif
             found = true;
         }
         else if (c.DynamicVars.TryGetValue("Damage", out DynamicVar? dv0) && dv0 is DamageVar dv)
         {
             rawBase = dv.BaseValue;
             props = dv.Props;
+#if STS2_V0111
+            isArrow = false;
+#else
             isArrow = props.HasFlag(ValueProp.FromArrow);
+#endif
             found = true;
         }
         else if (c.DynamicVars.TryGetValue("OstyDamage", out DynamicVar? odv0) && odv0 is OstyDamageVar odv)
@@ -1728,7 +1762,11 @@ public sealed partial class ObsEncoder
             props = odv.Props;
             isOsty = true;
             dealer = player.Osty;
+#if STS2_V0111
+            isArrow = false;
+#else
             isArrow = props.HasFlag(ValueProp.FromArrow);
+#endif
             found = true;
         }
         if (!found || (isOsty && _calc5OstyMissing)) return false;
@@ -1738,22 +1776,26 @@ public sealed partial class ObsEncoder
         {
             adjBase += extraStr;
         }
+#if !STS2_V0111
         if (extraAim > 0 && isArrow)
         {
             int aimMult = c is HeavyShot ? Math.Max(1, GetCardIntVar(c, "AimMultiplier", 3)) : 1;
             adjBase += extraAim * aimMult;
         }
+#endif
         perHitDmg = CalcCardDmgWithSkip(player, enemy, c, adjBase, props, dealer, skipMask);
 
         if (TryReadUnprintedHits(c, out int uh))
         {
             hits = Math.Max(1, uh);
         }
+#if !STS2_V0111
         else if (c is WahBlast)
         {
             hits = (_calc5MelodyBits & 6) != 0 ? 2 : 1;
             if (hits > 1 && _calc5ThumbscrewCount > 0) hits += _calc5ThumbscrewCount;
         }
+#endif
         else
         {
             hits = 1;

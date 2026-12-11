@@ -15,7 +15,9 @@ using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.Capstones;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
+#if !STS2_V0111
 using MegaCrit.Sts2.Core.Nodes.Screens.Dread;
+#endif
 using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
@@ -56,7 +58,20 @@ public sealed class AutoPlay
 
     private ulong _pendingSig;
     private double _executeAtMs;
+    private ulong _allyHoldHash;
+    private double _allyHoldSinceMs;
+    private const double AllyHoldMaxMs = 5000.0;
     private string _plannedLabel = "";
+    private double _plannedDelayMs = 650;
+    private string _liveBanner = "";
+    public string LiveBanner => Enabled ? _liveBanner : "";
+
+    private static string ProgressBar(double remMs, double totalMs)
+    {
+        double frac = totalMs > 1 ? Math.Clamp(1.0 - (remMs / totalMs), 0.0, 1.0) : 1.0;
+        int fill = (int)Math.Round(frac * 10.0);
+        return "[" + new string('█', fill) + new string('░', 10 - fill) + "]";
+    }
 
     private ulong _lastExecSig;
     private double _lastExecMs;
@@ -163,7 +178,8 @@ public sealed class AutoPlay
         RunState? observedRun = RunManager.Instance.DebugOnlyGetState();
         if (observedRun != null && observedRun.Players.Count > 0)
         {
-            string? entry = observedRun.Players[0].Character?.Id.Entry;
+            Scanner.LocalSeat(observedRun, out var localPlayer);
+            string? entry = localPlayer.Character?.Id.Entry;
             if (!string.IsNullOrWhiteSpace(entry))
             {
                 _lastRunCharacter = entry.ToUpperInvariant();
@@ -173,11 +189,14 @@ public sealed class AutoPlay
             {
                 _lastRunGameMode = observedRun.GameMode;
             }
-            _lastRunRotatingDread = observedRun.Players[0].ExtraFields?.IsPlayingRotatingCharacter ?? false;
+#if !STS2_V0111
+            _lastRunRotatingDread = localPlayer.ExtraFields?.IsPlayingRotatingCharacter ?? false;
+#endif
         }
 
         if (!Enabled)
         {
+            _liveBanner = "";
             ResetPending();
             _hasMousePos = false;
             _lastClearedHoverControl = null;
@@ -185,6 +204,7 @@ public sealed class AutoPlay
         }
         if (paused)
         {
+            _liveBanner = "⏸ AUTO PAUSED (settings / model mismatch)";
             _pendingSig = 0;
             _menuSeenMs = -1;
             _simpleCardsViewSeenMs = -1;
@@ -215,7 +235,11 @@ public sealed class AutoPlay
         // Guard against transient HP==0 frames during Fairy in a Bottle / Lizard Tail revivals:
         // RunState.IsGameOver only checks Players.All(p => p.Creature.IsDead), whereas RunManager.HasRunEnded
         // is set only after the run genuinely ends.
+#if STS2_V0111
+        bool isRealGameOver = run != null && (!RunManager.Instance.IsInProgress || (run.IsGameOver && NOverlayStack.Instance?.Peek() is NGameOverScreen));
+#else
         bool isRealGameOver = run != null && (RunManager.Instance.HasRunEnded || (run.IsGameOver && NOverlayStack.Instance?.Peek() is NGameOverScreen));
+#endif
         if (run != null && !isRealGameOver)
         {
             _handledGameOverRun = null;
@@ -287,6 +311,7 @@ public sealed class AutoPlay
 
         if (Assist.Running)
         {
+            _liveBanner = string.IsNullOrEmpty(_plannedLabel) ? "⚡ AUTO EXECUTING..." : $"⚡ AUTO EXECUTING → {_plannedLabel}";
             return;
         }
 
@@ -355,11 +380,23 @@ public sealed class AutoPlay
         ScanResult? scan = loop.LastScan;
         if (scan == null || scan.State is ScanState.NoRun or ScanState.Multiplayer or ScanState.Busy)
         {
+            _liveBanner = scan?.State == ScanState.Busy ? "⏳ AUTO WAITING — animations / turn resolving..." : "";
             _pendingSig = 0;
             return;
         }
 
         Decision d = scan.Decision;
+
+        // Multiplayer safety: NEVER auto-click on Map, Event, Treasure votes OR Campfires (human controls all 4)!
+        RunState? activeRun = d.Episode?.Run ?? observedRun;
+        if (activeRun != null && activeRun.Players.Count > 1
+            && d.Kind is DecisionKind.Map or DecisionKind.Event or DecisionKind.Treasure or DecisionKind.Rest)
+        {
+            _liveBanner = $"⏸ AUTO PAUSED ({d.Kind}) — Your call in MP";
+            _pendingSig = 0;
+            _allyHoldHash = 0;
+            return;
+        }
 
         // Ancient dialogue (e.g. Neow) fast advance: click the dialogue hitbox with short ~350ms pacing
         // WITHOUT recording _lastExecSig so multi-line introductions never stall for DoubleClickGuardMs per line.
@@ -390,14 +427,36 @@ public sealed class AutoPlay
             JsonObject? reply = loop.AskReply;
             if (reply == null || loop.AskDecision == null || !ReferenceEquals(loop.AskDecision, d))
             {
+                _liveBanner = "⏳ AUTO WAITING — querying SpireNet...";
                 _pendingSig = 0;
                 return;
             }
-            if (reply["actions"] is not JsonArray arr || arr.Count == 0)
+            // Smart MP Combat HOLD: if a teammate has a clearly higher-priority move, wait up to 5s per board state
+            // so friends can apply buffs/Vulnerable first without ever deadlocking!
+            if (activeRun != null && activeRun.Players.Count > 1 && d.Kind == DecisionKind.Combat && loop.ShouldHoldForAlly)
+            {
+                if (_allyHoldHash != loop.DecisionHash)
+                {
+                    _allyHoldHash = loop.DecisionHash;
+                    _allyHoldSinceMs = nowMs;
+                }
+                double holdRem = AllyHoldMaxMs - (nowMs - _allyHoldSinceMs);
+                if (holdRem > 0)
+                {
+                    _liveBanner = $"⏳ AUTO HOLD (Ally priority) {ProgressBar(holdRem, AllyHoldMaxMs)} {holdRem / 1000.0:0.0}s";
+                    _pendingSig = 0;
+                    return;
+                }
+            }
+            else
+            {
+                _allyHoldHash = 0;
+            }
+            targetRow = loop.BestLocalActionRow(d, reply);
+            if (targetRow < 0)
             {
                 return;
             }
-            targetRow = (int)arr[0]!["row"]!;
         }
 
         if (targetRow < 0 || targetRow >= d.Actions.Count)
@@ -429,6 +488,8 @@ public sealed class AutoPlay
         // Anti-double-click guard: never re-fire the exact same decision signature within DoubleClickGuardMs.
         if (sig == _lastExecSig && nowMs - _lastExecMs < DoubleClickGuardMs)
         {
+            double guardRem = DoubleClickGuardMs - (nowMs - _lastExecMs);
+            _liveBanner = $"⏳ AUTO COOLDOWN {ProgressBar(guardRem, DoubleClickGuardMs)} {guardRem / 1000.0:0.0}s";
             _pendingSig = 0;
             return;
         }
@@ -439,13 +500,17 @@ public sealed class AutoPlay
                 ? Math.Clamp(MacroMs / 3, 250, 550)
                 : ComputeDelayMs(d, targetRow, scan);
             _pendingSig = sig;
+            _plannedDelayMs = Math.Max(100, delay);
             _executeAtMs = nowMs + delay;
             _plannedLabel = Labels.Of(d, targetRow);
+            _liveBanner = $"▶ AUTO {ProgressBar(delay, _plannedDelayMs)} {delay / 1000.0:0.0}s → {_plannedLabel}";
             return;
         }
 
         if (nowMs < _executeAtMs)
         {
+            double rem = _executeAtMs - nowMs;
+            _liveBanner = $"▶ AUTO {ProgressBar(rem, _plannedDelayMs)} {rem / 1000.0:0.0}s → {_plannedLabel}";
             return;
         }
 
@@ -817,7 +882,11 @@ public sealed class AutoPlay
             Log.Info("autoplay: resuming existing saved run via ContinueButton");
             contBtn.ForceClick();
             bool resumed = await WaitUntil(() =>
+#if STS2_V0111
+                (RunManager.Instance.IsInProgress && RunManager.Instance.DebugOnlyGetState()?.CurrentRoom != null)
+#else
                 (RunManager.Instance.IsInProgress && RunManager.Instance.DebugOnlyGetState()?.CurrentRoom != null && !RunManager.Instance.IsChangingRooms)
+#endif
                 || NModalContainer.Instance?.OpenModal != null, 45);
             await Assist.Frames(10);
             if (resumed && RunManager.Instance.IsInProgress)
@@ -839,8 +908,12 @@ public sealed class AutoPlay
             ? (!string.IsNullOrEmpty(_lastRunCharacter) ? _lastRunCharacter : null)
             : Character;
         int targetAscCfg = Ascension < 0 ? _lastRunAscension : Ascension;
+#if STS2_V0111
+        bool wantDread = false;
+#else
         bool wantDread = string.Equals(RestartGameMode, "DREAD", StringComparison.OrdinalIgnoreCase)
             || (string.Equals(RestartGameMode, "AUTO", StringComparison.OrdinalIgnoreCase) && _lastRunGameMode == GameMode.Dread);
+#endif
 
         Log.Info($"autoplay: starting new solo run (mode={(wantDread ? "Dread" : "Standard")} char={targetChar ?? "KEEP_CURRENT"} asc={(wantDread ? "A10(Dread)" : (targetAscCfg >= 0 ? "A" + targetAscCfg : "KEEP_CURRENT"))} rotating={_lastRunRotatingDread})");
         spBtn.ForceClick();
@@ -866,6 +939,7 @@ public sealed class AutoPlay
         bool charSelVisible = charSel != null && GodotObject.IsInstanceValid(charSel) && charSel.Visible;
         if (!charSelVisible)
         {
+#if !STS2_V0111
             if (wantDread)
             {
                 NButton? dreadBtn = spSubmenu?._dreadButton
@@ -889,6 +963,7 @@ public sealed class AutoPlay
                 }
                 Log.Warn("autoplay: Dread mode is locked or unavailable on SingleplayerSubmenu; falling back to Standard mode");
             }
+#endif
             if (standard != null && GodotObject.IsInstanceValid(standard))
             {
                 standard.ForceClick();
@@ -982,9 +1057,14 @@ public sealed class AutoPlay
                 {
                     Assist.TryDismissFtueModal();
                 }
+#if STS2_V0111
+                return RunManager.Instance.IsInProgress
+                    && RunManager.Instance.DebugOnlyGetState()?.CurrentRoom != null;
+#else
                 return RunManager.Instance.IsInProgress
                     && RunManager.Instance.DebugOnlyGetState()?.CurrentRoom != null
                     && !RunManager.Instance.IsChangingRooms;
+#endif
             }, 45);
             await Assist.Frames(10);
             if (RunManager.Instance.IsInProgress)
@@ -1024,6 +1104,7 @@ public sealed class AutoPlay
         return Assist.FindAll<NCharacterSelectScreen>(mm).FirstOrDefault(s => GodotObject.IsInstanceValid(s) && s.Visible);
     }
 
+#if !STS2_V0111
     private static NDreadScreen? FindDreadScreen(NMainMenu mm)
     {
         if (mm.SubmenuStack?.Peek() is NDreadScreen top && GodotObject.IsInstanceValid(top))
@@ -1232,9 +1313,14 @@ public sealed class AutoPlay
                 {
                     Assist.TryDismissFtueModal();
                 }
+#if STS2_V0111
+                return RunManager.Instance.IsInProgress
+                    && RunManager.Instance.DebugOnlyGetState()?.CurrentRoom != null;
+#else
                 return RunManager.Instance.IsInProgress
                     && RunManager.Instance.DebugOnlyGetState()?.CurrentRoom != null
                     && !RunManager.Instance.IsChangingRooms;
+#endif
             }, 45);
             await Assist.Frames(10);
             if (RunManager.Instance.IsInProgress)
@@ -1245,4 +1331,5 @@ public sealed class AutoPlay
         }
         return false;
     }
+#endif
 }

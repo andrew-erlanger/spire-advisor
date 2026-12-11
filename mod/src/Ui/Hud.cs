@@ -24,27 +24,29 @@ public struct HudRow
 /// </summary>
 public sealed class Hud : IDisposable
 {
-    public static readonly Color Gold = new Color(0.86f, 0.70f, 0.38f);
-    public static readonly Color GoldDim = new Color(0.62f, 0.50f, 0.30f);
-    public static readonly Color Cream = new Color(0.95f, 0.91f, 0.82f);
-    public static readonly Color Muted = new Color(0.66f, 0.64f, 0.60f);
-    public static readonly Color Good = new Color(0.47f, 0.84f, 0.52f);
-    public static readonly Color Mid = new Color(0.96f, 0.77f, 0.33f);
-    public static readonly Color Bad = new Color(0.92f, 0.43f, 0.35f);
+    public static readonly Color Gold = new Color(0.08f, 0.95f, 0.71f);       // Matrix Emerald-Cyan
+    public static readonly Color GoldDim = new Color(0.22f, 0.68f, 0.62f);    // Muted Cyber Teal
+    public static readonly Color Cyan = new Color(0.22f, 0.74f, 0.97f);       // Electric Cyan
+    public static readonly Color Magenta = new Color(0.91f, 0.47f, 0.98f);    // Cyber Magenta (HOLD)
+    public static readonly Color Cream = new Color(0.92f, 0.97f, 0.99f);      // Crisp Ice White
+    public static readonly Color Muted = new Color(0.54f, 0.65f, 0.74f);      // Slate Telemetry
+    public static readonly Color Good = new Color(0.18f, 0.95f, 0.62f);       // Neon Emerald
+    public static readonly Color Mid = new Color(0.98f, 0.76f, 0.22f);        // Electric Amber
+    public static readonly Color Bad = new Color(0.98f, 0.36f, 0.48f);        // Neon Rose
 
-    // Refined premium palette for Beta / RC / Experimental builds (TODO #4).
+    // Refined premium palette for Beta / RC / Experimental builds (v1.9.0).
     public static readonly Color BetaAccent = new Color(0.56f, 0.86f, 0.95f);
     public static readonly Color BetaAccentDim = new Color(0.44f, 0.68f, 0.78f);
     public static readonly Color BetaPanelBg = new Color(0.040f, 0.054f, 0.078f, 0.91f);
-    public static readonly Color StablePanelBg = new Color(0.055f, 0.067f, 0.086f, 0.86f);
+    public static readonly Color StablePanelBg = new Color(0.024f, 0.047f, 0.086f, 0.91f);
 
     public static Color ThemeAccent => Entry.IsBetaVersion ? BetaAccent : Gold;
     public static Color ThemeAccentDim => Entry.IsBetaVersion ? BetaAccentDim : GoldDim;
     public static Color ThemePanelBg => Entry.IsBetaVersion ? BetaPanelBg : StablePanelBg;
 
-    private static readonly Color BarBack = new Color(1f, 1f, 1f, 0.08f);
-    private static readonly Color BarFill = new Color(0.36f, 0.70f, 0.78f, 0.95f);
-    private static readonly Color BarBest = new Color(0.90f, 0.72f, 0.36f, 1f);
+    private static readonly Color BarBack = new Color(0.15f, 0.30f, 0.42f, 0.28f);
+    private static readonly Color BarFill = new Color(0.22f, 0.74f, 0.97f, 0.90f);
+    private static readonly Color BarBest = new Color(0.08f, 0.95f, 0.71f, 1f);
     private static readonly Color BarBestBeta = new Color(0.56f, 0.86f, 0.95f, 1f);
 
     /// <summary>The game's own fonts for the HUD (FontManager substitutes for zhs etc.); null = the project theme's default.</summary>
@@ -74,6 +76,11 @@ public sealed class Hud : IDisposable
     private readonly Label _hp;
     private readonly Label _floors;
     private readonly Label _latency;
+    private readonly Label _confBadge;
+    private readonly Control _sparkCanvas;
+    private readonly Label _sparkDelta;
+    private readonly List<double> _vHistory = new List<double>(48);
+    private readonly Label _teamStrip;
     private readonly Label _context;
     private readonly PanelContainer _warningPanel;
     private readonly StyleBoxFlat _warningStyle;
@@ -141,11 +148,14 @@ public sealed class Hud : IDisposable
         StyleBoxFlat box = new StyleBoxFlat
         {
             BgColor = ThemePanelBg,
-            BorderColor = new Color(accent, Entry.IsBetaVersion ? 0.90f : 0.85f),
-            ShadowColor = new Color(0f, 0f, 0f, Entry.IsBetaVersion ? 0.58f : 0.45f),
-            ShadowSize = (int)((Entry.IsBetaVersion ? 14 : 10) * _scale),
+            BorderColor = new Color(accent, Entry.IsBetaVersion ? 0.90f : 0.78f),
+            ShadowColor = new Color(accent.R, accent.G, accent.B, 0.22f),
+            ShadowSize = (int)(14 * _scale),
         };
-        box.SetBorderWidthAll(Math.Max(1, (int)(2 * _scale)));
+        box.BorderWidthTop = Math.Max(1, (int)(1.5f * _scale));
+        box.BorderWidthRight = Math.Max(1, (int)(1.5f * _scale));
+        box.BorderWidthBottom = Math.Max(1, (int)(1.5f * _scale));
+        box.BorderWidthLeft = Math.Max(3, (int)(4 * _scale));
         box.SetCornerRadiusAll((int)(10 * _scale));
         box.SetContentMarginAll(12 * _scale);
         _panel.AddThemeStyleboxOverride("panel", box);
@@ -163,7 +173,7 @@ public sealed class Hud : IDisposable
         _miniBar.AddThemeConstantOverride("separation", (int)(8 * _scale));
         outer.AddChild(_miniBar);
 
-        MakeLabel(_miniBar, $"◆ v{Entry.Version}", 14, accent, bold: true);
+        MakeLabel(_miniBar, $"◈ v{Entry.Version}", 14, accent, bold: true);
         if (Entry.IsBetaVersion)
         {
             _miniBar.AddChild(CreateBetaBadge(_scale));
@@ -180,7 +190,7 @@ public sealed class Hud : IDisposable
         outer.AddChild(_expandedRoot);
 
         HBoxContainer head = Row(_expandedRoot, 6);
-        _title = MakeLabel(head, "◆ SpireAdvisor", 17, accent, bold: true);
+        _title = MakeLabel(head, "◈ SPIRE·NET", 17, accent, bold: true);
         _versionTag = MakeLabel(head, "v" + Entry.Version, 12, accentDim, bold: true);
         if (Entry.IsBetaVersion)
         {
@@ -210,10 +220,31 @@ public sealed class Hud : IDisposable
         metrics.AddThemeConstantOverride("v_separation", (int)(2 * _scale));
         _expandedRoot.AddChild(metrics);
         _win = MakeLabel(metrics, "", 18, Cream, bold: true);
-        _value = MakeLabel(metrics, "", 15, Cream);
+        _value = MakeLabel(metrics, "", 15, Cyan);
         _hp = MakeLabel(metrics, "", 15, Cream);
-        _floors = MakeLabel(metrics, "", 15, Cream);
-        _latency = MakeLabel(metrics, "", 13, Muted);
+        _floors = MakeLabel(metrics, "", 14, Muted);
+        _latency = MakeLabel(metrics, "", 12, Muted);
+        _confBadge = MakeLabel(metrics, "", 12, Gold, bold: true);
+        _confBadge.Visible = false;
+
+        // Live Value Trajectory Sparkline (plain Control + Draw signal — zero subclassing)
+        HBoxContainer sparkRow = Row(_expandedRoot, 8);
+        _sparkCanvas = new Control
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            CustomMinimumSize = new Vector2(360 * _scale, 26 * _scale),
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+        };
+        _sparkCanvas.Draw += DrawSparkline;
+        sparkRow.AddChild(_sparkCanvas);
+        _sparkDelta = MakeLabel(sparkRow, "", 12, Good, bold: true);
+        _sparkDelta.CustomMinimumSize = new Vector2(68 * _scale, 0);
+        _sparkDelta.HorizontalAlignment = HorizontalAlignment.Right;
+
+        // Compact Multiplayer Team Telemetry Strip
+        _teamStrip = MakeLabel(_expandedRoot, "", 12, Cyan);
+        _teamStrip.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _teamStrip.Visible = false;
 
         _context = MakeLabel(_expandedRoot, "", 14, accent);
         _context.AutowrapMode = TextServer.AutowrapMode.WordSmart;
@@ -685,6 +716,103 @@ public sealed class Hud : IDisposable
         }
     }
 
+    public void SetTeamStrip(string? text)
+    {
+        bool vis = !string.IsNullOrEmpty(text);
+        string t = text ?? "";
+        if (_teamStrip.Visible != vis || _teamStrip.Text != t)
+        {
+            _teamStrip.Visible = vis;
+            _teamStrip.Text = t;
+            ResetSize();
+        }
+    }
+
+    public void SetConfidence(double topProb, bool holdForAlly)
+    {
+        if (holdForAlly)
+        {
+            _confBadge.Text = "⏸ HOLD";
+            _confBadge.AddThemeColorOverride("font_color", Magenta);
+            _confBadge.Visible = true;
+            return;
+        }
+        if (topProb <= 0)
+        {
+            _confBadge.Visible = false;
+            return;
+        }
+        if (topProb >= 0.80)
+        {
+            _confBadge.Text = $"● LOCKED {topProb * 100:0}%";
+            _confBadge.AddThemeColorOverride("font_color", Good);
+        }
+        else if (topProb >= 0.55)
+        {
+            _confBadge.Text = $"◐ CLEAR {topProb * 100:0}%";
+            _confBadge.AddThemeColorOverride("font_color", Cyan);
+        }
+        else
+        {
+            _confBadge.Text = $"◈ FORK {topProb * 100:0}%";
+            _confBadge.AddThemeColorOverride("font_color", Mid);
+        }
+        _confBadge.Visible = true;
+    }
+
+    public void ResetSparkline()
+    {
+        _vHistory.Clear();
+        _sparkDelta.Text = "";
+        _sparkCanvas.QueueRedraw();
+    }
+
+    private void DrawSparkline()
+    {
+        Vector2 sz = _sparkCanvas.Size;
+        if (sz.X < 20 || sz.Y < 8) return;
+        // Subtle dark telemetry well + baseline
+        _sparkCanvas.DrawRect(new Rect2(Vector2.Zero, sz), new Color(0.01f, 0.025f, 0.05f, 0.72f), filled: true);
+        _sparkCanvas.DrawRect(new Rect2(Vector2.Zero, sz), new Color(Cyan, 0.22f), filled: false, width: 1f);
+        float midY = sz.Y * 0.5f;
+        _sparkCanvas.DrawLine(new Vector2(2, midY), new Vector2(sz.X - 2, midY), new Color(Muted, 0.18f), 1f);
+        int n = _vHistory.Count;
+        if (n < 2) return;
+
+        double vMin = _vHistory[0], vMax = _vHistory[0];
+        for (int i = 1; i < n; i++)
+        {
+            if (_vHistory[i] < vMin) vMin = _vHistory[i];
+            if (_vHistory[i] > vMax) vMax = _vHistory[i];
+        }
+        double pad = Math.Max(0.12, (vMax - vMin) * 0.18);
+        vMin -= pad;
+        vMax += pad;
+        double span = Math.Max(1e-4, vMax - vMin);
+
+        Vector2[] pts = new Vector2[n];
+        Vector2[] poly = new Vector2[n + 2];
+        float w = sz.X - 8f;
+        float h = sz.Y - 6f;
+        for (int i = 0; i < n; i++)
+        {
+            float x = 4f + (w * i) / (n - 1);
+            float y = 3f + h * (float)(1.0 - (_vHistory[i] - vMin) / span);
+            pts[i] = new Vector2(x, y);
+            poly[i] = pts[i];
+        }
+        poly[n] = new Vector2(pts[n - 1].X, sz.Y - 2f);
+        poly[n + 1] = new Vector2(pts[0].X, sz.Y - 2f);
+
+        double delta = _vHistory[n - 1] - _vHistory[n - 2];
+        Color lineCol = delta >= -0.02 ? Gold : Bad;
+        _sparkCanvas.DrawColoredPolygon(poly, new Color(lineCol, 0.14f));
+        _sparkCanvas.DrawPolyline(pts, new Color(lineCol, 0.95f), 2.0f * _scale, antialiased: true);
+        Vector2 tip = pts[n - 1];
+        _sparkCanvas.DrawCircle(tip, 4.5f * _scale, new Color(lineCol, 0.30f));
+        _sparkCanvas.DrawCircle(tip, 2.3f * _scale, Cream);
+    }
+
     public static Color WinColor(double p) => p >= 0.6 ? Good : p >= 0.3 ? Mid : Bad;
 
     private void UpdateMiniWinLabel()
@@ -708,6 +836,21 @@ public sealed class Hud : IDisposable
         _floors.Text = floors.HasValue ? (zh ? "剩余 " : "floors ") + floors.Value.ToString("0.0") + (zh ? " 层" : "") : "";
         _latency.Text = ms.HasValue ? ms.Value.ToString("0") + " ms" : "";
         UpdateMiniWinLabel();
+        if (value.HasValue)
+        {
+            if (_vHistory.Count == 0 || Math.Abs(_vHistory[_vHistory.Count - 1] - value.Value) > 1e-4)
+            {
+                _vHistory.Add(value.Value);
+                if (_vHistory.Count > 44) _vHistory.RemoveAt(0);
+            }
+            if (_vHistory.Count >= 2)
+            {
+                double dv = _vHistory[_vHistory.Count - 1] - _vHistory[_vHistory.Count - 2];
+                _sparkDelta.Text = (dv >= 0 ? "+" : "") + dv.ToString("0.00") + " V";
+                _sparkDelta.AddThemeColorOverride("font_color", dv >= 0.01 ? Good : dv <= -0.02 ? Bad : Muted);
+            }
+            _sparkCanvas.QueueRedraw();
+        }
     }
 
     /// <summary>The ranked rows, then the extra rows (end turn / potions outside the top N) under a small header.</summary>
@@ -744,7 +887,7 @@ public sealed class Hud : IDisposable
         r.Text.Text = row.Text;
         r.Text.TooltipText = row.Text;
         r.Text.AddThemeColorOverride("font_color", (row.Banned || row.Pending) ? Muted : row.Best ? accent : Cream);
-        r.Style.BgColor = row.Best ? new Color(accent, 0.13f) : new Color(0, 0, 0, 0);
+        r.Style.BgColor = row.Best ? new Color(accent, 0.16f) : new Color(Cyan, row.Pending ? 0f : (float)Math.Clamp(row.Prob * 0.09, 0, 0.07));
         float w = row.Pending ? 0f : (float)Math.Clamp(row.Prob, 0, 1) * BarWidth * _scale;
         r.Fill.Size = new Vector2(Math.Max(w, (!row.Pending && row.Prob > 0) ? 2 * _scale : 0), 10 * _scale);
         r.Fill.Color = row.Best ? (Entry.IsBetaVersion ? BarBestBeta : BarBest) : BarFill;

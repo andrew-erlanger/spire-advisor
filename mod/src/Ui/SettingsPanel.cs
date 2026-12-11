@@ -936,6 +936,19 @@ public sealed class SettingsPanel : IDisposable
         hm.RemoveBlockingScreen(_layer);
         hm.AddBlockingScreen(_layer);
         _escBlocking = true;
+#if STS2_V0111
+        if (_escPressedBound)
+        {
+            hm.RemoveHotkeyPressedBinding(MegaInput.pauseAndBack, _onEscPressed);
+        }
+        hm.PushHotkeyPressedBinding(MegaInput.pauseAndBack, _onEscPressed);
+        _escPressedBound = true;
+        if (_escReleasedBound)
+        {
+            hm.RemoveHotkeyReleasedBinding(MegaInput.pauseAndBack, _onEscReleased);
+        }
+        hm.PushHotkeyReleasedBinding(MegaInput.pauseAndBack, _onEscReleased);
+#else
         if (_escPressedBound)
         {
             hm.RemoveHotkeyPressedBinding(MegaInput.pauseAndBack, _layer, _onEscPressed);
@@ -947,6 +960,7 @@ public sealed class SettingsPanel : IDisposable
             hm.RemoveHotkeyReleasedBinding(MegaInput.pauseAndBack, _layer, _onEscReleased);
         }
         hm.PushHotkeyReleasedBinding(MegaInput.pauseAndBack, _layer, _onEscReleased);
+#endif
         _escReleasedBound = true;
     }
 
@@ -957,7 +971,11 @@ public sealed class SettingsPanel : IDisposable
             return;
         }
         _escPressedBound = false;
+#if STS2_V0111
+        NHotkeyManager.Instance?.RemoveHotkeyPressedBinding(MegaInput.pauseAndBack, _onEscPressed);
+#else
         NHotkeyManager.Instance?.RemoveHotkeyPressedBinding(MegaInput.pauseAndBack, _layer, _onEscPressed);
+#endif
     }
 
     private void UnbindEscAll()
@@ -968,7 +986,11 @@ public sealed class SettingsPanel : IDisposable
         if (_escReleasedBound)
         {
             _escReleasedBound = false;
+#if STS2_V0111
+            NHotkeyManager.Instance?.RemoveHotkeyReleasedBinding(MegaInput.pauseAndBack, _onEscReleased);
+#else
             NHotkeyManager.Instance?.RemoveHotkeyReleasedBinding(MegaInput.pauseAndBack, _layer, _onEscReleased);
+#endif
         }
         if (_escBlocking)
         {

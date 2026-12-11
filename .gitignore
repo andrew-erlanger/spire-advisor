@@ -12,6 +12,11 @@ workshop-modelib/upload/
 
 # Compile-time game reference DLLs (copy from your STS2 install; see mod/refs/README.md)
 mod/refs/*.dll
+mod/refs-v*/
+
+# Live War Room runtime tap artifacts
+last_frame.bin
+live_state.json
 
 # Model weights (download from https://github.com/YuuLuo/spirenet into models/)
 *.pt

@@ -34,7 +34,7 @@ public static class CombatDecision
     private static readonly HookCache s_hooks = new HookCache();
 
     /// <summary>SpireHost.Driver.Combat/CombatHandler.cs Enumerate (single seat): Ready, or the engine-wide reason.</summary>
-    public static NotReady Enumerate(CombatManager cm, RunManager rm, Player player, CombatContext info, Decision d)
+    public static NotReady Enumerate(CombatManager cm, RunManager rm, RunState run, Player player, int mySeat, CombatContext info, Decision d)
     {
         NotReady engine = CombatReadiness.Engine(cm, rm, out CombatState? state);
         if (engine != NotReady.Ready)
@@ -64,15 +64,59 @@ public static class CombatDecision
         s_hooks.Begin(state);
         try
         {
-            CombatSeatInfo seat = info.SeatSlot(0, player);
-            NotReady why = CombatReadiness.Seat(cm, rm, player, true);
-            seat.State = why;
-            seat.ReadyToEndTurn = why == NotReady.ReadyToEndTurn;
-            if (why != NotReady.Ready)
+            CombatSeatInfo? localSlot = null;
+            NotReady localWhy = NotReady.Ready;
+            for (int s = 0; s < run.Players.Count; s++)
             {
-                return why;
+                Player p = run.Players[s];
+                CombatSeatInfo slot = info.SeatSlot(s, p);
+                if (s == mySeat)
+                {
+                    localSlot = slot;
+                    localWhy = CombatReadiness.Seat(cm, rm, p, true);
+                    slot.State = localWhy;
+                    slot.ReadyToEndTurn = localWhy == NotReady.ReadyToEndTurn || cm.IsPlayerReadyToEndTurn(p);
+                }
+                else
+                {
+                    bool ended = cm.IsPlayerReadyToEndTurn(p);
+                    slot.ReadyToEndTurn = ended;
+                    slot.State = ended ? NotReady.ReadyToEndTurn : NotReady.Ready;
+                }
             }
-            EnumerateSeat(rm, info, seat, d);
+            if (localSlot == null || localWhy != NotReady.Ready)
+            {
+                return localSlot == null ? NotReady.NoCombat : localWhy;
+            }
+            int actingSeats = 0;
+            int beforeLocal = d.Actions.Count;
+            EnumerateSeat(rm, info, localSlot, d);
+            if (d.Actions.Count > beforeLocal) actingSeats++;
+            // In multiplayer, also enumerate ready teammates legal actions (for joint scoring / HOLD detection ONLY;
+            // HUD, Highlighter, F9 Assist, and F10 AutoPlay strictly filter to mySeat).
+            if (run.Players.Count > 1)
+            {
+                for (int s = 0; s < run.Players.Count; s++)
+                {
+                    if (s == mySeat) continue;
+                    Player ally = run.Players[s];
+                    CombatSeatInfo allySlot = info.SeatSlot(s, ally);
+                    if (!allySlot.ReadyToEndTurn && ally.Creature.IsAlive && ally.PlayerCombatState != null)
+                    {
+                        int beforeAlly = d.Actions.Count;
+                        try
+                        {
+                            EnumerateSeat(rm, info, allySlot, d);
+                            if (d.Actions.Count > beforeAlly) actingSeats++;
+                        }
+                        catch
+                        {
+                            // Fail-safe: never let a remote seat preview error block local combat advice
+                        }
+                    }
+                }
+            }
+            d.ActingSeat = actingSeats > 1 ? -1 : mySeat;
         }
         finally
         {
@@ -132,7 +176,11 @@ public static class CombatDecision
             }
         }
         IReadOnlyList<PotionModel?> slots = player.PotionSlots;
+#if STS2_V0111
+        bool beltOpen = player.CanUseOrRemovePotions;
+#else
         bool beltOpen = player.CanUseOrRemovePotions && !rm.IsPotionUseLocked;
+#endif
         for (int i = 0; i < slots.Count; i++)
         {
             PotionModel? potion = slots[i];
@@ -236,7 +284,7 @@ public static class CombatDecision
 public static class RoomDecisions
 {
     /// <summary>SpireHost.Driver/MapHandler.cs Step (single seat). False when nothing is travelable.</summary>
-    public static bool Map(RunState run, MapContext context, Decision d)
+    public static bool Map(RunManager rm, RunState run, int seat, MapContext context, Decision d)
     {
         ActMap map = run.Map;
         List<MapPoint> travelable = context.Travelable;
@@ -284,19 +332,27 @@ public static class RoomDecisions
             return false;
         }
         travelable.Sort(static (a, b) => a.coord.row != b.coord.row ? a.coord.row.CompareTo(b.coord.row) : a.coord.col.CompareTo(b.coord.col));
-        d.Reset(DecisionKind.Map, null, actingSeat: 0, context: context);
+        if (run.Players.Count > 1)
+        {
+            for (int s = 0; s < run.Players.Count; s++)
+            {
+                var vote = rm.MapSelectionSynchronizer.GetVote(run.Players[s]);
+                context.SeatVotes.Add(vote.HasValue ? map.GetPoint(vote.Value.coord) : null);
+            }
+        }
+        d.Reset(DecisionKind.Map, null, actingSeat: seat, context: context);
         for (int i = 0; i < travelable.Count; i++)
         {
-            d.Add(Verb.Travel, 0, GameRef.OfMapPoint(travelable[i]));
+            d.Add(Verb.Travel, seat, GameRef.OfMapPoint(travelable[i]));
         }
         return true;
     }
 
     /// <summary>SpireHost.Driver.Rooms/Rewards.cs RewardFrame.Build (the set and terminal flag of the open NRewardsScreen).</summary>
-    public static void Reward(RunState run, RewardsSet set, RewardContext context, Decision d)
+    public static void Reward(RunState run, RewardsSet set, int seat, RewardContext context, Decision d)
     {
         Player player = set.Player;
-        d.Reset(DecisionKind.Reward, null, actingSeat: 0, context: context);
+        d.Reset(DecisionKind.Reward, null, actingSeat: seat, context: context);
         List<Reward> rewards = set.Rewards;
         bool anyUntaken = false;
         for (int i = 0; i < rewards.Count; i++)
@@ -316,12 +372,12 @@ public static class RoomDecisions
             {
                 continue;
             }
-            d.Add(Verb.ChooseOption, 0, GameRef.OfReward(r, i), flags: r is GoldReward ? ActionFlags.AutoGold : ActionFlags.None);
+            d.Add(Verb.ChooseOption, seat, GameRef.OfReward(r, i), flags: r is GoldReward ? ActionFlags.AutoGold : ActionFlags.None);
         }
         bool skipDisallowed = set.DisallowSkipping && anyUntaken;
         if (!skipDisallowed && Hook.ShouldProceedToNextMapPoint(run))
         {
-            d.Add(Verb.Proceed, 0);
+            d.Add(Verb.Proceed, seat);
         }
     }
 
@@ -332,8 +388,10 @@ public static class RoomDecisions
         {
             case PotionReward pr:
                 return !(!player.HasOpenPotionSlots && pr.Potion != null && Hook.ShouldProcurePotion(run, player.Creature.CombatState, pr.Potion, player));
+#if !STS2_V0111
             case CardUpgradeReward:
                 return AnyDeckCard(player, upgradable: true);
+#endif
             case CardRemovalReward:
                 return AnyDeckCard(player, upgradable: false);
             default:
@@ -359,7 +417,7 @@ public static class RoomDecisions
     /// NCardRewardSelectionScreen holds the cards and the alternatives it shows (RefreshOptions regenerates them after a
     /// reroll, so a REROLL that is no longer generated is not among them - the host filters the same).
     /// </summary>
-    public static void CardReward(CardReward reward, IReadOnlyList<CardCreationResult> options, IReadOnlyList<CardRewardAlternative> shown,
+    public static void CardReward(CardReward reward, int seat, IReadOnlyList<CardCreationResult> options, IReadOnlyList<CardRewardAlternative> shown,
         CardRewardContext context, List<CardRewardAlternative> exposed, Decision d)
     {
         exposed.Clear();
@@ -375,21 +433,22 @@ public static class RoomDecisions
         context.Reward = reward;
         context.Options = options;
         context.Alternatives = exposed;
-        d.Reset(DecisionKind.CardReward, null, actingSeat: 0, context: context);
+        d.Reset(DecisionKind.CardReward, null, actingSeat: seat, context: context);
         for (int i = 0; i < options.Count; i++)
         {
-            d.Add(Verb.PickOfferCard, 0, GameRef.OfCard(options[i].Card, i));
+            d.Add(Verb.PickOfferCard, seat, GameRef.OfCard(options[i].Card, i));
         }
         for (int k = 0; k < exposed.Count; k++)
         {
-            d.Add(Verb.ChooseOption, 0, GameRef.OfCardRewardAlt(exposed[k], k));
+            d.Add(Verb.ChooseOption, seat, GameRef.OfCardRewardAlt(exposed[k], k));
         }
     }
 
     /// <summary>SpireHost.Driver.Rooms/Shop.cs ShopHandler.Step. Null = not askable now (LordsParasol running, purchase in flight).</summary>
-    public static string? Shop(Player player, RunState run, MerchantInventory inventory, ShopContext context, Decision d)
+    public static string? Shop(Player player, int seat, RunState run, MerchantInventory inventory, ShopContext context, Decision d)
     {
         IReadOnlyList<RelicModel> relics = player.Relics;
+#if !STS2_V0111
         for (int i = 0; i < relics.Count; i++)
         {
             if (relics[i] is LordsParasol parasol && parasol.LastPurchaseEverythingTask is System.Threading.Tasks.Task t && !t.IsCompleted)
@@ -401,19 +460,20 @@ public static class RoomDecisions
         {
             return "purchase";
         }
+#endif
         context.Inventory = inventory;
         context.FakeMerchant = false;
-        d.Reset(DecisionKind.Shop, null, actingSeat: 0, context: context);
-        List<MerchantEntry> entries = inventory.AllEntries;
+        d.Reset(DecisionKind.Shop, null, actingSeat: seat, context: context);
+        List<MerchantEntry> entries = new List<MerchantEntry>(inventory.AllEntries);
         for (int i = 0; i < entries.Count; i++)
         {
             MerchantEntry e = entries[i];
             if (IsPurchasable(e, player, run))
             {
-                d.Add(Verb.ChooseOption, 0, GameRef.OfShopEntry(e, i));
+                d.Add(Verb.ChooseOption, seat, GameRef.OfShopEntry(e, i));
             }
         }
-        d.Add(Verb.Proceed, 0);
+        d.Add(Verb.Proceed, seat);
         return null;
     }
 
@@ -435,60 +495,68 @@ public static class RoomDecisions
     }
 
     /// <summary>SpireHost.Driver.Events/EventRoomHandler.cs ShopStep (FakeMerchant before its fight).</summary>
-    public static void FakeMerchantShop(FakeMerchant fm, ShopContext context, Decision d)
+    public static void FakeMerchantShop(FakeMerchant fm, int seat, ShopContext context, Decision d)
     {
         MerchantInventory inventory = fm.Inventory ?? throw new InvalidOperationException("FakeMerchant has no inventory");
         context.Inventory = inventory;
         context.FakeMerchant = true;
-        d.Reset(DecisionKind.Shop, null, actingSeat: 0, context: context);
-        List<MerchantEntry> entries = inventory.AllEntries;
+        d.Reset(DecisionKind.Shop, null, actingSeat: seat, context: context);
+        List<MerchantEntry> entries = new List<MerchantEntry>(inventory.AllEntries);
         for (int i = 0; i < entries.Count; i++)
         {
             MerchantEntry e = entries[i];
             if (e.IsStocked && e.EnoughGold)
             {
-                d.Add(Verb.ChooseOption, 0, GameRef.OfShopEntry(e, i));
+                d.Add(Verb.ChooseOption, seat, GameRef.OfShopEntry(e, i));
             }
         }
-        d.Add(Verb.Proceed, 0);
+        d.Add(Verb.Proceed, seat);
     }
 
     /// <summary>
     /// SpireHost.Driver.Rooms/Rest.cs RestHandler.Step (single seat: no MEND). Successes = the successful choices of this
     /// visit, which RestSiteSynchronizer.ChooseOption records in the run history entry of this map point (:192).
     /// </summary>
-    public static bool Rest(RunState run, Player player, RestContext context, Decision d)
+    public static bool Rest(RunState run, Player player, int seat, RestContext context, Decision d)
     {
         IReadOnlyList<RestSiteOption> options = RunManager.Instance.RestSiteSynchronizer.GetOptionsForPlayer(player);
         int successes = run.CurrentMapPointHistoryEntry?.GetEntry(player.NetId).RestSiteChoices.Count ?? 0;
         context.Options = options;
         context.Successes = successes;
-        d.Reset(DecisionKind.Rest, null, actingSeat: 0, context: context);
+        d.Reset(DecisionKind.Rest, null, actingSeat: seat, context: context);
         for (int i = 0; i < options.Count; i++)
         {
             if (!options[i].IsEnabled || options[i] is MendRestSiteOption)
             {
                 continue;
             }
-            d.Add(Verb.ChooseOption, 0, GameRef.OfRestOption(options[i], i));
+            d.Add(Verb.ChooseOption, seat, GameRef.OfRestOption(options[i], i));
         }
         if (successes > 0 || options.Count == 0)
         {
-            d.Add(Verb.Proceed, 0);
+            d.Add(Verb.Proceed, seat);
         }
         return d.Actions.Count > 0;
     }
 
-    /// <summary>SpireHost.Driver.Events/EventRoomHandler.cs Step (single seat, not a FakeMerchant shop).</summary>
-    public static bool Event(EventModel ev, Player owner, EventContext context, Decision d)
+    /// <summary>SpireHost.Driver.Events/EventRoomHandler.cs Step (multi-seat aware, not a FakeMerchant shop).</summary>
+    public static bool Event(RunManager rm, RunState run, EventModel ev, Player owner, int seat, EventContext context, Decision d)
     {
         context.BeginPage(ev);
         context.SeatVotes.Clear();
-        d.Reset(DecisionKind.Event, null, actingSeat: 0, context: context);
+        if (run.Players.Count > 1 && ev.IsShared)
+        {
+            for (int s = 0; s < run.Players.Count; s++)
+            {
+                uint? v = rm.EventSynchronizer.GetPlayerVote(run.Players[s]);
+                context.SeatVotes.Add(v.HasValue ? (int)v.Value : -1);
+            }
+        }
+        d.Reset(DecisionKind.Event, null, actingSeat: seat, context: context);
         if (ev.IsFinished)
         {
             context.AddSynthesizedProceed();
-            d.Add(Verb.Proceed, 0);
+            d.Add(Verb.Proceed, seat);
             return true;
         }
         IReadOnlyList<EventOption> options = ev.CurrentOptions;
@@ -506,17 +574,17 @@ public static class RoomDecisions
                 continue;
             }
             view.Legal = true;
-            d.Add(Verb.ChooseOption, 0, GameRef.OfEventOption(o, i));
+            d.Add(Verb.ChooseOption, seat, GameRef.OfEventOption(o, i));
         }
         return d.Actions.Count > 0;
     }
 
     /// <summary>SpireHost.Driver.Events/Frames.cs CrystalFrame.Build.</summary>
-    public static void Crystal(CrystalSphereMinigame m, CrystalContext context, Decision d)
+    public static void Crystal(CrystalSphereMinigame m, int seat, CrystalContext context, Decision d)
     {
         context.Minigame = m;
         context.FillPublicView();
-        d.Reset(DecisionKind.Crystal, null, actingSeat: 0, context: context);
+        d.Reset(DecisionKind.Crystal, null, actingSeat: seat, context: context);
         CrystalSphereCell[,] cells = m.cells;
         int w = cells.GetLength(0);
         int h = cells.GetLength(1);
@@ -530,61 +598,68 @@ public static class RoomDecisions
                     continue;
                 }
                 GameRef cell = GameRef.OfCrystalCell(c, y * w + x);
-                d.Add(Verb.CrystalClick, 0, cell, aux: (int)CrystalSphereMinigame.CrystalSphereToolType.Small);
-                d.Add(Verb.CrystalClick, 0, cell, aux: (int)CrystalSphereMinigame.CrystalSphereToolType.Big);
+                d.Add(Verb.CrystalClick, seat, cell, aux: (int)CrystalSphereMinigame.CrystalSphereToolType.Small);
+                d.Add(Verb.CrystalClick, seat, cell, aux: (int)CrystalSphereMinigame.CrystalSphereToolType.Big);
             }
         }
     }
 
     /// <summary>SpireHost.Driver.Events/Frames.cs BundleFrame.Build.</summary>
-    public static void Bundle(Player player, IReadOnlyList<IReadOnlyList<CardModel>> bundles, bool canSkip, BundleContext context, Decision d)
+    public static void Bundle(Player player, int seat, IReadOnlyList<IReadOnlyList<CardModel>> bundles, bool canSkip, BundleContext context, Decision d)
     {
         context.Player = player;
         context.Bundles = bundles;
         context.CanSkip = canSkip;
-        d.Reset(DecisionKind.Bundle, null, actingSeat: 0, context: context);
+        d.Reset(DecisionKind.Bundle, null, actingSeat: seat, context: context);
         for (int i = 0; i < bundles.Count; i++)
         {
-            d.Add(Verb.ChooseOption, 0, GameRef.OfBundle(bundles[i], i));
+            d.Add(Verb.ChooseOption, seat, GameRef.OfBundle(bundles[i], i));
         }
         if (canSkip)
         {
-            d.Add(Verb.Skip, 0);
+            d.Add(Verb.Skip, seat);
         }
     }
 
-    /// <summary>SpireHost.Driver.Rooms/Treasure.cs TreasureHandler.Step, the three pages of a single seat.</summary>
-    public static void Treasure(TreasureRoom room, TreasurePhase page, IReadOnlyList<RelicModel> relics, bool finished, TreasureContext context, Decision d)
+    /// <summary>SpireHost.Driver.Rooms/Treasure.cs TreasureHandler.Step (multi-seat aware).</summary>
+    public static void Treasure(RunState run, TreasureRoom room, TreasurePhase page, IReadOnlyList<RelicModel> relics, bool finished, int seat, TreasureContext context, Decision d)
     {
         context.Room = room;
         context.Finished = finished;
         context.SeatVotes.Clear();
         context.Relics = page == TreasurePhase.Relic && !finished ? relics : Array.Empty<RelicModel>();
-        d.Reset(DecisionKind.Treasure, null, actingSeat: 0, subKind: (int)page, context: context);
+        d.Reset(DecisionKind.Treasure, null, actingSeat: seat, subKind: (int)page, context: context);
         if (page == TreasurePhase.Chest)
         {
-            d.Add(Verb.OpenChest, 0);
+            d.Add(Verb.OpenChest, seat);
             return;
         }
         if (finished)
         {
-            d.Add(Verb.Proceed, 0);
+            d.Add(Verb.Proceed, seat);
             return;
         }
         for (int i = 0; i < relics.Count; i++)
         {
-            d.Add(Verb.ChooseOption, 0, GameRef.OfTreasureRelic(relics[i], i));
+            d.Add(Verb.ChooseOption, seat, GameRef.OfTreasureRelic(relics[i], i));
         }
-        d.Add(Verb.Skip, 0);
+        if (run.Players.Count == 1)
+        {
+            d.Add(Verb.Skip, seat);
+        }
     }
 
     /// <summary>
     /// SpireHost.Driver.Rooms/Potions.cs OutOfCombatPotions.Extend: out-of-combat use / discard on MAP / SHOP / REST /
     /// EVENT / REWARD / TREASURE frames (never on nested selection frames).
     /// </summary>
-    public static void ExtendPotions(RunState run, Player player, Decision d)
+    public static void ExtendPotions(RunState run, Player player, int seat, Decision d)
     {
+#if STS2_V0111
+        if (CombatManager.Instance.IsInProgress || run.IsGameOver)
+#else
         if (CombatManager.Instance.IsInProgress || run.IsGameOver || RunManager.Instance.IsPotionUseLocked)
+#endif
         {
             return;
         }
@@ -600,10 +675,10 @@ public static class RoomDecisions
             {
                 continue;
             }
-            d.Add(Verb.DiscardPotion, 0, GameRef.OfPotionSlot(player, i), payload: p);
+            d.Add(Verb.DiscardPotion, seat, GameRef.OfPotionSlot(player, i), payload: p);
             if (TryUiUse(p, player, run, d.Kind, out Creature? target))
             {
-                d.Add(Verb.UsePotion, 0, GameRef.OfPotionSlot(player, i), payload: target);
+                d.Add(Verb.UsePotion, seat, GameRef.OfPotionSlot(player, i), payload: target);
             }
         }
     }

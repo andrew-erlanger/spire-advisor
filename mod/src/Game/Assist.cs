@@ -597,7 +597,11 @@ public static class Assist
                     {
                         // NCardGrid virtualizes off-screen rows in a sliding window; scroll target card into view first
                         // so viewers see it and NCardGrid allocates its NGridCardHolder.
+#if STS2_V0111
+                        IReadOnlyList<CardModel> sorted = cardGrid._sortedCardsCache;
+#else
                         IReadOnlyList<CardModel> sorted = cardGrid.SortedCards;
+#endif
                         int cardIdx = -1;
                         for (int i = 0; i < sorted.Count; i++)
                         {
@@ -876,7 +880,16 @@ public static class Assist
         MerchantEntry entry = a.Source.ShopEntry;
         // NMerchantSlot.OnSelected: the purchase entry point of the open inventory
         // NMerchantSlot.OnSelected starts the purchase and returns; a card removal then waits for its selection screen.
+#if STS2_V0111
+        MerchantInventory? invObj = (RunManager.Instance.DebugOnlyGetState()?.CurrentRoom as MegaCrit.Sts2.Core.Rooms.MerchantRoom)?.GetLocalInventory()
+            ?? (NRun.Instance?.EventRoom?.CustomEventNode as NFakeMerchant)?.Inventory?.Inventory;
+        if (invObj != null)
+        {
+            _ = TaskHelper.RunSafely(entry.OnTryPurchaseWrapper(invObj));
+        }
+#else
         _ = TaskHelper.RunSafely(RunManager.Instance.MerchantSynchronizer.PurchaseLocalEntry(entry));
+#endif
         return true;
     }
 
@@ -919,7 +932,15 @@ public static class Assist
                 return true;
             case Verb.ChooseOption:
             {
+#if STS2_V0111
+                var col = t._relicCollection;
+                IReadOnlyList<MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic.NTreasureRoomRelicHolder>? holders = col == null ? null
+                    : (RunManager.Instance.DebugOnlyGetState()?.Players.Count > 1
+                        ? (IReadOnlyList<MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic.NTreasureRoomRelicHolder>)col._multiplayerHolders
+                        : new[] { col.SingleplayerRelicHolder });
+#else
                 var holders = t._relicCollection?.HoldersInUse;
+#endif
                 if (holders == null || a.Source.Index < 0 || a.Source.Index >= holders.Count)
                 {
                     return false;
@@ -973,6 +994,7 @@ public static class Assist
                 return false;
             }
         }
+#if !STS2_V0111
         if (a.Verb == Verb.Skip)
         {
             if (!Clickable(screen._skipButton))
@@ -982,6 +1004,7 @@ public static class Assist
             screen._skipButton.ForceClick();
             return true;
         }
+#endif
         List<NCardBundle> bundles = FindAll<NCardBundle>(screen);
         NCardBundle? b = bundles.FirstOrDefault(x => GodotObject.IsInstanceValid(x) && ReferenceEquals(x.Bundle, a.Source.Object));
         if (b == null || !Clickable(b.Hitbox))

@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Godot;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Runs;
 using SpireAdvisor.Decisions;
 using SpireAdvisor.Game;
@@ -98,6 +99,49 @@ public sealed class AdvisorLoop : IDisposable
     private string _lastError = "";
     private string _serverError = "";
     private string _autoPlayWarning = "";
+    private int _shownMySeat;
+    private string _allyHoldText = "";
+    private double _lastAutoBannerRefreshMs;
+
+    // Running per-seat Blunder tracker (graded against pre-move policy logits + team V drop)
+    private readonly int[] _seatBlunders = new int[4];
+    private CombatState? _blunderCombat;
+    private int _blunderRound = -1;
+    private double? _prevCombatV;
+    private readonly Dictionary<int, (List<CardModel> Hand, int Energy, bool Ready)> _prevSeats = new();
+    private readonly Dictionary<int, (double BestLogit, string BestLabel, Dictionary<CardModel, double> CardLogits, double EndTurnLogit)> _prevPolicyBySeat = new();
+
+    /// <summary>True when a teammate has a clearly higher-priority combat play than the local player.</summary>
+    public bool ShouldHoldForAlly { get; private set; }
+
+    public int LocalSeatIndex => _shownMySeat;
+
+    /// <summary>Returns the highest-ranked action row belonging to the local player (never an ally row).</summary>
+    public int BestLocalActionRow(Decision d, JsonObject? reply)
+    {
+        if (reply == null || reply["actions"] is not JsonArray acts) return -1;
+        for (int i = 0; i < acts.Count; i++)
+        {
+            if (acts[i]?["row"] is JsonValue rv && rv.TryGetValue(out int row)
+                && row >= 0 && row < d.Actions.Count
+                && d.Actions[row].Seat == _shownMySeat
+                && acts[i]?["banned"]?.GetValue<bool>() != true)
+            {
+                return row;
+            }
+        }
+        // Fallback if all local actions were marked banned
+        for (int i = 0; i < acts.Count; i++)
+        {
+            if (acts[i]?["row"] is JsonValue rv && rv.TryGetValue(out int row)
+                && row >= 0 && row < d.Actions.Count
+                && d.Actions[row].Seat == _shownMySeat)
+            {
+                return row;
+            }
+        }
+        return -1;
+    }
 
     /// <summary>The current ASK decision with its reply, for assist / auto-play (null otherwise).</summary>
     public Decision? AskDecision { get; private set; }
@@ -305,7 +349,7 @@ public sealed class AdvisorLoop : IDisposable
             return false;
         }
         RunState? state = rm.DebugOnlyGetState();
-        return state != null && state.Players.Count == 1;
+        return state != null && state.Players.Count >= 1;
     }
 
     private void RefreshBackgroundGuard()
@@ -384,6 +428,11 @@ public sealed class AdvisorLoop : IDisposable
                 ConnectionStatus(null);
             }
             _autoPlay.Tick(this, now, paused: _settings.Visible || mismatchPaused || _modelSwitching);
+            if (_autoPlay.Enabled && now - _lastAutoBannerRefreshMs >= 100)
+            {
+                _lastAutoBannerRefreshMs = now;
+                UpdateMismatchWarning();
+            }
             if (didStep)
             {
                 _lastError = "";
@@ -496,9 +545,13 @@ public sealed class AdvisorLoop : IDisposable
         try
         {
             RunState? run = RunManager.Instance?.DebugOnlyGetState();
-            if (run != null && run.Players.Count == 1 && run.Players[0]?.Character?.Id != null)
+            if (run != null && run.Players.Count > 0)
             {
-                return Labels.NormalizeCharacterId(run.Players[0].Character.Id.Entry);
+                Scanner.LocalSeat(run, out var localP);
+                if (localP?.Character?.Id != null)
+                {
+                    return Labels.NormalizeCharacterId(localP.Character.Id.Entry);
+                }
             }
         }
         catch { }
@@ -514,12 +567,16 @@ public sealed class AdvisorLoop : IDisposable
         try
         {
             RunManager? rm = RunManager.Instance;
+#if STS2_V0111
+            if (rm == null || !rm.IsInProgress)
+#else
             if (rm == null || !rm.IsInProgress || rm.HasRunEnded)
+#endif
             {
                 return GameMode.None;
             }
             RunState? run = rm.DebugOnlyGetState();
-            if (run != null && run.Players.Count == 1)
+            if (run != null && run.Players.Count >= 1)
             {
                 return run.GameMode;
             }
@@ -866,7 +923,11 @@ public sealed class AdvisorLoop : IDisposable
                     ? $"ℹ 当前为标准模式，已手动固定【恐惧】模型（{fileNote}）— 可按 {_cfg.SettingsKey} 切回自动匹配"
                     : $"ℹ Standard run with pinned [Dread] model ({fileNote}) — press {_cfg.SettingsKey} to restore Auto";
             }
+#if STS2_V0111
+            if (false && !_liveModelIsDread.Value)
+#else
             if (runMode == GameMode.Dread && !_liveModelIsDread.Value)
+#endif
             {
                 severe = false;
                 return zh
@@ -877,11 +938,270 @@ public sealed class AdvisorLoop : IDisposable
         return null;
     }
 
+    private string? BuildTeamStrip()
+    {
+        RunState? run = RunManager.Instance?.DebugOnlyGetState();
+        if (run == null || run.Players.Count <= 1) return null;
+        bool inCombat = CombatManager.Instance?.IsInProgress == true;
+        List<string> parts = new List<string>(run.Players.Count);
+        for (int s = 0; s < run.Players.Count; s++)
+        {
+            var p = run.Players[s];
+            string who = s == _shownMySeat ? "YOU" : $"S{s}";
+            if (!p.Creature.IsAlive)
+            {
+                parts.Add($"[{who} KO]");
+                continue;
+            }
+            string hp = $"{p.Creature.CurrentHp}/{p.Creature.MaxHp}";
+            string bl = s < _seatBlunders.Length && _seatBlunders[s] > 0 ? $" ??{_seatBlunders[s]}" : "";
+            if (inCombat && p.PlayerCombatState != null)
+            {
+                bool ended = CombatManager.Instance!.IsPlayerReadyToEndTurn(p);
+                string blk = p.Creature.Block > 0 ? $" 🛡{p.Creature.Block}" : "";
+                string st = ended ? " ✓" : $" ⚡{p.PlayerCombatState.Energy}";
+                parts.Add($"[{who} {hp}{blk}{st}{bl}]");
+            }
+            else
+            {
+                parts.Add($"[{who} {hp}{bl}]");
+            }
+        }
+        return string.Join("  ", parts);
+    }
+
+    private void EvaluateCombatBlunders(JsonArray acts, double? curV)
+    {
+        if (_shownKind != DecisionKind.Combat)
+        {
+            _prevSeats.Clear();
+            _prevPolicyBySeat.Clear();
+            _prevCombatV = null;
+            return;
+        }
+        RunState? run = RunManager.Instance?.DebugOnlyGetState();
+        CombatState? cs = CombatManager.Instance?.DebugOnlyGetState();
+        if (run == null || cs == null) return;
+
+        // Reset snapshots on new combat or new round (never blame anyone for enemy attacks or turn draws!)
+        if (!ReferenceEquals(cs, _blunderCombat) || cs.RoundNumber != _blunderRound)
+        {
+            _blunderCombat = cs;
+            _blunderRound = cs.RoundNumber;
+            _prevSeats.Clear();
+            _prevPolicyBySeat.Clear();
+            _prevCombatV = null;
+        }
+        else if (_prevSeats.Count > 0 && _prevPolicyBySeat.Count > 0)
+        {
+            double dv = (curV.HasValue && _prevCombatV.HasValue) ? (curV.Value - _prevCombatV.Value) : 0.0;
+            for (int s = 0; s < run.Players.Count && s < _seatBlunders.Length; s++)
+            {
+                var p = run.Players[s];
+                if (p.PlayerCombatState == null || !_prevSeats.TryGetValue(s, out var prev) || !_prevPolicyBySeat.TryGetValue(s, out var pol))
+                    continue;
+                var curHand = p.PlayerCombatState.Hand.Cards;
+                bool curReady = CombatManager.Instance!.IsPlayerReadyToEndTurn(p);
+
+                // Detect a card that left seat s hand since last eval
+                CardModel? playedCard = null;
+                foreach (var oldCard in prev.Hand)
+                {
+                    bool stillInHand = false;
+                    for (int ci = 0; ci < curHand.Count; ci++)
+                    {
+                        if (ReferenceEquals(curHand[ci], oldCard)) { stillInHand = true; break; }
+                    }
+                    if (!stillInHand) { playedCard = oldCard; break; }
+                }
+
+                bool endedJustNow = !prev.Ready && curReady;
+                if (playedCard != null && pol.CardLogits.TryGetValue(playedCard, out double cardLogit))
+                {
+                    double gap = cardLogit - pol.BestLogit; // <= 0
+                    if (gap <= -2.4 || (gap <= -1.2 && dv <= -0.10))
+                    {
+                        _seatBlunders[s]++;
+                        string want = string.IsNullOrEmpty(pol.BestLabel) ? "" : $" (wanted {pol.BestLabel})";
+                        _marks.FlashCallout(p.Creature, $"?? BLUNDER #{_seatBlunders[s]}{want}", isBlunder: true);
+                    }
+                    else if (gap >= -0.05 && dv >= 0.16)
+                    {
+                        _marks.FlashCallout(p.Creature, $"!! BRILLIANT (+{dv:0.00} V)", isBlunder: false);
+                    }
+                }
+                else if (endedJustNow && !double.IsNaN(pol.EndTurnLogit))
+                {
+                    double gap = pol.EndTurnLogit - pol.BestLogit;
+                    if (gap <= -2.6)
+                    {
+                        _seatBlunders[s]++;
+                        string want = string.IsNullOrEmpty(pol.BestLabel) ? "" : $" (missed {pol.BestLabel})";
+                        _marks.FlashCallout(p.Creature, $"?? BLUNDER #{_seatBlunders[s]}{want}", isBlunder: true);
+                    }
+                }
+            }
+        }
+
+        // Snapshot current hands & per-seat policy logits for grading the NEXT move!
+        _prevCombatV = curV;
+        _prevSeats.Clear();
+        for (int s = 0; s < run.Players.Count; s++)
+        {
+            var p = run.Players[s];
+            if (p.PlayerCombatState == null) continue;
+            _prevSeats[s] = (new List<CardModel>(p.PlayerCombatState.Hand.Cards), p.PlayerCombatState.Energy, CombatManager.Instance!.IsPlayerReadyToEndTurn(p));
+        }
+
+        _prevPolicyBySeat.Clear();
+        for (int i = 0; i < acts.Count; i++)
+        {
+            JsonObject a = (JsonObject)acts[i]!;
+            int row = (int)a["row"]!;
+            if (row < 0 || row >= _shownActions.Count) continue;
+            if (a["banned"]?.GetValue<bool>() == true) continue;
+            LegalAction la = _shownActions[row];
+            double dl = (double)a["delta_logit"]!;
+            int seat = la.Seat;
+            if (!_prevPolicyBySeat.TryGetValue(seat, out var entry))
+            {
+                entry = (double.NegativeInfinity, "", new Dictionary<CardModel, double>(), double.NaN);
+            }
+            if (dl > entry.BestLogit)
+            {
+                string lbl = row < _shownLabels.Count ? _shownLabels[row] : "";
+                if (lbl.Length > 26) lbl = lbl.Substring(0, 25) + "…";
+                entry.BestLogit = dl;
+                entry.BestLabel = lbl;
+            }
+            if (la.Verb == Verb.PlayCard && la.Source.Card != null)
+            {
+                if (!entry.CardLogits.TryGetValue(la.Source.Card, out double prevL) || dl > prevL)
+                    entry.CardLogits[la.Source.Card] = dl;
+            }
+            else if (la.Verb == Verb.EndTurn)
+            {
+                entry.EndTurnLogit = dl;
+            }
+            _prevPolicyBySeat[seat] = entry;
+        }
+    }
+
+    private string? BuildCoopBanner(out bool severe)
+    {
+        severe = false;
+        RunState? run = RunManager.Instance?.DebugOnlyGetState();
+        if (run == null || run.Players.Count <= 1 || _shownState is ScanState.NoRun or ScanState.Multiplayer)
+        {
+            return null;
+        }
+
+        // 1. Check lethal unblocked incoming damage on ANY living player in combat
+        if (_shownKind == DecisionKind.Combat)
+        {
+            CombatState? cs = CombatManager.Instance?.DebugOnlyGetState();
+            if (cs != null)
+            {
+                int nSeats = run.Players.Count;
+                int[] incoming = new int[nSeats];
+                ulong? savedNet = MegaCrit.Sts2.Core.Context.LocalContext.NetId;
+                try
+                {
+                    foreach (var enemy in cs._enemies)
+                    {
+                        if (!enemy.IsAlive || enemy.Monster?.NextMove?.Intents == null) continue;
+                        foreach (var it in enemy.Monster.NextMove.Intents)
+                        {
+                            if (it is MegaCrit.Sts2.Core.MonsterMoves.Intents.AttackIntent atk)
+                            {
+                                int reps = Math.Max(1, atk.Repeats);
+                                for (int s = 0; s < nSeats; s++)
+                                {
+                                    if (!run.Players[s].Creature.IsAlive) continue;
+                                    MegaCrit.Sts2.Core.Context.LocalContext.NetId = run.Players[s].NetId;
+                                    int dmg = atk.GetSingleDamage(cs._allies, enemy);
+                                    if (dmg > 0) incoming[s] += dmg * reps;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    MegaCrit.Sts2.Core.Context.LocalContext.NetId = savedNet;
+                }
+
+                List<string> lethals = new List<string>();
+                for (int s = 0; s < nSeats; s++)
+                {
+                    var p = run.Players[s];
+                    if (!p.Creature.IsAlive) continue;
+                    int unblk = incoming[s] - p.Creature.Block;
+                    if (unblk >= p.Creature.CurrentHp && p.Creature.CurrentHp > 0)
+                    {
+                        string who = s == _shownMySeat ? "YOU" : $"S{s} {p.Character?.Id.Entry ?? ""}";
+                        lethals.Add($"{who} (-{unblk} vs {p.Creature.CurrentHp} HP)");
+                    }
+                }
+                if (lethals.Count > 0)
+                {
+                    severe = true;
+                    string holdSuffix = ShouldHoldForAlly && !string.IsNullOrEmpty(_allyHoldText) ? " | " + _allyHoldText : "";
+                    return "⚠ LETHAL: " + string.Join(", ", lethals) + holdSuffix;
+                }
+            }
+            if (ShouldHoldForAlly && !string.IsNullOrEmpty(_allyHoldText))
+            {
+                return _allyHoldText;
+            }
+            return null;
+        }
+
+        // 2. Multiplayer Campfire: human-controlled + lowest-HP ally callout
+        if (_shownKind == DecisionKind.Rest)
+        {
+            int lowSeat = -1;
+            double lowPct = 2.0;
+            int lowHp = 0, lowMax = 0;
+            string lowChar = "";
+            for (int s = 0; s < run.Players.Count; s++)
+            {
+                if (s == _shownMySeat) continue;
+                var p = run.Players[s];
+                if (!p.Creature.IsAlive || p.Creature.MaxHp <= 0) continue;
+                double pct = (double)p.Creature.CurrentHp / p.Creature.MaxHp;
+                if (pct < lowPct)
+                {
+                    lowPct = pct;
+                    lowSeat = s;
+                    lowHp = p.Creature.CurrentHp;
+                    lowMax = p.Creature.MaxHp;
+                    lowChar = p.Character?.Id.Entry ?? "";
+                }
+            }
+            string allyInfo = lowSeat >= 0 ? $" · lowest ally: S{lowSeat} {lowChar} {lowHp}/{lowMax} ({lowPct * 100:0}%)" : "";
+            return $"🔥 MP CAMPFIRE — Auto-Play paused (your call{allyInfo})";
+        }
+
+        // 3. Multiplayer Group Votes: Map, Event, Treasure
+        if (_shownKind is DecisionKind.Map or DecisionKind.Event or DecisionKind.Treasure)
+        {
+            return "🗳 MP VOTE — Auto-Play paused (pick with friends, or F9)";
+        }
+
+        return null;
+    }
+
     private void UpdateMismatchWarning()
     {
         string? warn = BuildMismatchWarning(out bool severe);
-        _hud.SetWarning(warn, severe);
-        SyncSettingsModelState(warn, severe);
+        string? coop = BuildCoopBanner(out bool coopSev);
+        string autoBanner = _autoPlay.LiveBanner;
+        string? displayWarn = !string.IsNullOrEmpty(warn) ? warn : (!string.IsNullOrEmpty(autoBanner) ? autoBanner : coop);
+        if (string.IsNullOrEmpty(warn)) severe = string.IsNullOrEmpty(autoBanner) && coopSev;
+        _hud.SetWarning(displayWarn, severe);
+        SyncSettingsModelState(warn, !string.IsNullOrEmpty(warn) && severe);
     }
 
     private void SyncSettingsModelState()
@@ -993,10 +1313,7 @@ public sealed class AdvisorLoop : IDisposable
         {
             return false;
         }
-        if (reply["actions"] is not JsonArray acts || acts.Count == 0 || acts[0]?["row"] is not JsonValue rv || !rv.TryGetValue(out int row))
-        {
-            return false;
-        }
+        int row = BestLocalActionRow(d, reply);
         if (row < 0 || row >= d.Actions.Count)
         {
             return false;
@@ -1013,6 +1330,15 @@ public sealed class AdvisorLoop : IDisposable
         _reply = null;
         _runPwin = null;
         _topBarWinRate.SetWinRate(null);
+        _hud.ResetSparkline();
+        _hud.SetTeamStrip(null);
+        _hud.SetConfidence(0, false);
+        Array.Clear(_seatBlunders, 0, _seatBlunders.Length);
+        _blunderCombat = null;
+        _blunderRound = -1;
+        _prevCombatV = null;
+        _prevSeats.Clear();
+        _prevPolicyBySeat.Clear();
         _shownActions.Clear();
         _shownLabels.Clear();
         _shownPicked.Clear();
@@ -1128,6 +1454,10 @@ public sealed class AdvisorLoop : IDisposable
         _shownState = r.State;
         _shownKind = d.Kind;
         _shownMapPeek = isMapPeek;
+        RunState? curRun = d.Episode?.Run ?? RunManager.Instance?.DebugOnlyGetState();
+        _shownMySeat = curRun != null && curRun.Players.Count > 0 ? Scanner.LocalSeat(curRun, out _) : 0;
+        ShouldHoldForAlly = false;
+        _allyHoldText = "";
         _shownActions.Clear();
         _shownActions.AddRange(d.Actions);
         _shownAutoIndex = r.AutoIndex;
@@ -1675,16 +2005,64 @@ public sealed class AdvisorLoop : IDisposable
         _hud.SetMetrics(pwin, Num(reply["value"]), inCombat ? Num(reply["hp_pred"]) : null, Num(reply["floors_pred"]),
             Num(reply["infer_ms"]) + _encodeMs);
         JsonArray acts = (JsonArray)reply["actions"]!;
-        // Collapse identical actions (e.g. duplicate cards in hand) while STRICTLY preserving the server's
-        // single-action policy order (firstOrder) so HUD Top-1, gold highlight, F9 AssistTop, and F10 AutoPlay
-        // ALWAYS agree on the exact same action.
+        // In multiplayer combat, acts includes all ready seats for accurate joint scoring & HOLD detection.
+        // Detect if a teammate has a clearly higher-priority play, then filter HUD & Highlights strictly to _shownMySeat!
+        double topLocalProb = -1.0;
+        double topAllyProb = -1.0;
+        int topAllySeat = -1;
+        string topAllyLabel = "";
+        double localProbSum = 0.0;
+        for (int i = 0; i < acts.Count; i++)
+        {
+            JsonObject a = (JsonObject)acts[i]!;
+            int row = (int)a["row"]!;
+            double prob = (double)a["prob"]!;
+            bool banned = a["banned"]?.GetValue<bool>() == true;
+            if (row < 0 || row >= _shownActions.Count) continue;
+            LegalAction la = _shownActions[row];
+            if (la.Seat == _shownMySeat)
+            {
+                localProbSum += prob;
+                if (!banned && prob > topLocalProb) topLocalProb = prob;
+            }
+            else if (!banned && la.Verb != Verb.EndTurn && prob > topAllyProb)
+            {
+                topAllyProb = prob;
+                topAllySeat = la.Seat;
+                topAllyLabel = row < _shownLabels.Count ? _shownLabels[row] : "#" + row;
+            }
+        }
+        if (_shownKind == DecisionKind.Combat && topAllySeat >= 0 && topLocalProb >= 0
+            && topAllyProb > topLocalProb * 1.15 && topAllyProb >= 0.12)
+        {
+            ShouldHoldForAlly = true;
+            _allyHoldText = $"⏸ HOLD — Ally priority: S{topAllySeat} {topAllyLabel} ({topAllyProb * 100:0}% vs your {topLocalProb * 100:0}%) [F9 to go]";
+        }
+        else
+        {
+            ShouldHoldForAlly = false;
+            _allyHoldText = "";
+        }
+        // Grade any card/end-turn move that just happened since the previous combat reply!
+        EvaluateCombatBlunders(acts, Num(reply["value"]));
+
+        // Re-render warning banner now that ShouldHoldForAlly is updated for this reply!
+        UpdateMismatchWarning();
+
+        // Collapse identical local-seat actions while STRICTLY preserving policy order so HUD Top-1,
+        // gold highlight, F9 AssistTop, and F10 AutoPlay ALWAYS agree on the exact same local move.
+        double normScale = localProbSum > 1e-6 && localProbSum < 0.999 ? (1.0 / localProbSum) : 1.0;
         List<(HudRow row, int count, int first, int firstOrder)> merged = new List<(HudRow, int, int, int)>();
         for (int i = 0; i < acts.Count; i++)
         {
             JsonObject a = (JsonObject)acts[i]!;
             int row = (int)a["row"]!;
+            if (row < _shownActions.Count && _shownActions[row].Seat != _shownMySeat)
+            {
+                continue;
+            }
             string text = row < _shownLabels.Count ? _shownLabels[row] : "#" + row;
-            double prob = (double)a["prob"]!, delta = (double)a["delta_logit"]!;
+            double prob = (double)a["prob"]! * normScale, delta = (double)a["delta_logit"]!;
             bool banned = a["banned"]?.GetValue<bool>() == true;
             int k = merged.FindIndex(m => m.row.Text == text && m.row.Banned == banned && Math.Abs(m.row.DeltaLogit - delta) < 1e-5);
             if (k >= 0)
@@ -1734,6 +2112,10 @@ public sealed class AdvisorLoop : IDisposable
             ? $"熵 {Num(reply["entropy"]):0.00} (归一 {Num(reply["entropy_norm"]):0.00}) · 合法动作 {acts.Count} · 步 {_step} · 编码 {_encodeMs:0.0} ms"
             : $"entropy {Num(reply["entropy"]):0.00} (norm {Num(reply["entropy_norm"]):0.00}) · {acts.Count} legal · step {_step} · encode {_encodeMs:0.0} ms")
             + modelFooter;
+        double topDisplayProb = rows.Count > 0 ? rows[0].Prob : 0.0;
+        _hud.SetConfidence(topDisplayProb, ShouldHoldForAlly);
+        _hud.SetTeamStrip(BuildTeamStrip());
+        _marks.SetHoldMode(ShouldHoldForAlly);
         _hud.SetRows(rows, extra, "", footer);
         MarkOnGameUi(merged);
     }
@@ -1791,8 +2173,11 @@ public sealed class AdvisorLoop : IDisposable
         string floor = run == null ? "" : (zh ? $" · 第{run.CurrentActIndex + 1}幕 {run.TotalFloor}层" : $" · act {run.CurrentActIndex + 1} floor {run.TotalFloor}");
         if (d.Context is CombatContext cc && cc.State != null)
         {
-            var pcs = run?.Players[0].PlayerCombatState;
-            return floor + (zh ? $" · 回合 {cc.State.RoundNumber}" : $" · turn {cc.State.RoundNumber}") + (pcs != null ? (zh ? $" · 能量 {pcs.Energy}" : $" · energy {pcs.Energy}") : "");
+            MegaCrit.Sts2.Core.Entities.Players.Player? localP = null;
+            if (run != null && run.Players.Count > 0) { Scanner.LocalSeat(run, out var lp); localP = lp; }
+            var pcs = localP?.PlayerCombatState;
+            string seatTag = run != null && run.Players.Count > 1 ? $" · {run.Players.Count}P S{d.ActingSeat}" : "";
+            return floor + seatTag + (zh ? $" · 回合 {cc.State.RoundNumber}" : $" · turn {cc.State.RoundNumber}") + (pcs != null ? (zh ? $" · 能量 {pcs.Energy}" : $" · energy {pcs.Energy}") : "");
         }
         if (d.Context is CardSelectContext sc)
         {

@@ -7,7 +7,9 @@ using MegaCrit.Sts2.Core.Entities.Ascension;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Enchantments;
+#if !STS2_V0111
 using MegaCrit.Sts2.Core.Entities.FoolArrows;
+#endif
 using MegaCrit.Sts2.Core.Entities.Potions;
 using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.Entities.Relics;
@@ -56,7 +58,11 @@ public static class VocabExport
         ("PotionUsage", typeof(PotionUsage)), ("EnchantmentStatus", typeof(EnchantmentStatus)), ("HpDisplay", typeof(HpDisplay)),
         ("CombatSide", typeof(CombatSide)), ("PlayerTurnPhase", typeof(PlayerTurnPhase)), ("MapPointType", typeof(MapPointType)),
         ("MapPointState", typeof(MapPointState)), ("RoomType", typeof(RoomType)), ("RewardType", typeof(RewardType)),
+#if STS2_V0111
+        ("GameMode", typeof(GameMode)), ("AscensionLevel", typeof(AscensionLevel)),
+#else
         ("GameMode", typeof(GameMode)), ("AscensionLevel", typeof(AscensionLevel)), ("ArrowStatus", typeof(ArrowStatus)),
+#endif
         ("CrystalSphereItemType", typeof(CrystalSphereItemType)), ("CrystalSphereToolType", typeof(CrystalSphereMinigame.CrystalSphereToolType)),
         ("StaticHoverTip", typeof(StaticHoverTip)),
     };

@@ -54,6 +54,7 @@ from spire.tokenize import (
 )
 from spire.vocab import Catalog, Vocab, make_synthetic_catalog, make_synthetic_vocab
 from ux_guard import UXGuard, UXGuardDecision
+import warroom_tap
 
 log = logging.getLogger("advisor_infer")
 
@@ -2539,6 +2540,10 @@ class AdvisorEngine:
                     "version": m.version,
                     "reset_flags": int(m.reset_flags),
                 }
+                try:
+                    warroom_tap.tap_inference(frame, m, out, resp, game_id=str(game or ""))
+                except Exception as _we:
+                    log.warning("warroom_tap failed: %s", _we)
 
                 if not peek:
                     if not same_step_rescore:

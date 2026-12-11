@@ -69,7 +69,11 @@ public sealed partial class ObsEncoder
             Permafrost pf => _inCombat && !pf._activatedThisCombat,
             VenerableTeaSet vts => vts.GainEnergyInNextCombat,
             FakeVenerableTeaSet fvts => fvts.GainEnergyInNextCombat,
+#if STS2_V0115
             ConductorsBaton cb => _inCombat && cb.Owner != null && !cb._triggeredCompletions.Contains(MegaCrit.Sts2.Core.Commands.MelodyCmd.Walk(cb.Owner, null).Resets),
+#elif !STS2_V0111
+            ConductorsBaton cb => _inCombat && !cb._triggeredThisTurn,
+#endif
             LavaLamp ll => Options.Calc4Truth && _inCombat && !ll.TookDamageThisCombat,
             MusicBox mb => Options.Calc4Truth && _inCombat && !mb._wasUsedThisTurn,
             CentennialPuzzle cp => Options.Calc4Truth && _inCombat && !cp.UsedThisCombat,
@@ -91,7 +95,11 @@ public sealed partial class ObsEncoder
     /// </summary>
     private static bool ReturnsToHandNextTurn(CardModel card)
     {
+#if STS2_V0111
+        if (card is not (Bolas or ThrummingHatchet))
+#else
         if (card is not (Bolas or Bounce or ThrummingHatchet))
+#endif
         {
             return false;
         }
@@ -778,6 +786,7 @@ public sealed partial class ObsEncoder
                     if (dmg > 0 && nEndHits < endHits.Length) endHits[nEndHits++] = dmg;
                 }
             }
+#if !STS2_V0111
             else if (rel is ObsidianVice ov)
             {
                 if (playerSide && handCount > 0)
@@ -797,6 +806,7 @@ public sealed partial class ObsEncoder
                     }
                 }
             }
+#endif
             else if (rel is ParryingShield ps)
             {
                 if (playerSide && blockForParry >= ps.DynamicVars.Block.IntValue)
@@ -851,6 +861,7 @@ public sealed partial class ObsEncoder
                     if (nNextHits < nextHits.Length) nextHits[nNextHits++] = rb.Amount;
                 }
             }
+#if !STS2_V0111
             else if (pw is GodByrdPower gb)
             {
                 if (gb.Amount > 0)
@@ -859,6 +870,7 @@ public sealed partial class ObsEncoder
                     if (nNextHits < nextHits.Length) nextHits[nNextHits++] = gb.Amount;
                 }
             }
+#endif
         }
 
         int allyCount = _cs._allies.Count;
@@ -886,11 +898,14 @@ public sealed partial class ObsEncoder
                 IReadOnlyList<PowerModel> epowers = enemy.Powers;
                 for (int pi = 0; pi < epowers.Count; pi++)
                 {
+#if !STS2_V0111
                     if (epowers[pi] is ImpaledPower imp && ReferenceEquals(imp.Applier, player.Creature))
                     {
                         stuckArrows += imp.Arrows.Count;
                     }
-                    else if (Options.Calc5Truth && epowers[pi] is SlipperyPower sp && sp.Amount > 0)
+                    else
+#endif
+                    if (Options.Calc5Truth && epowers[pi] is SlipperyPower sp && sp.Amount > 0)
                     {
                         foeSlip += sp.Amount;
                     }
@@ -1158,12 +1173,21 @@ public sealed partial class ObsEncoder
         }
 
         // 2. Active Shop parent (MerchantRoom shelf + prices while in CardSelect / Confirm card removal)
+#if STS2_V0111
+        if (_run.CurrentRoom is MerchantRoom mr111)
+        {
+            MerchantInventory? inv = mr111.GetLocalInventory();
+            if (inv != null)
+            {
+                List<MerchantEntry> entries = new List<MerchantEntry>(inv.AllEntries);
+#else
         if (_run.CurrentRoom is MerchantRoom && _ctx.RunManager?.MerchantSynchronizer is { } ms)
         {
             MerchantInventory? inv = ms.GetInventoryFor(player);
             if (inv != null)
             {
                 List<MerchantEntry> entries = inv.AllEntries;
+#endif
                 int parentKind = (int)DecisionKind.Shop;
                 for (int i = 0; i < entries.Count; i++)
                 {

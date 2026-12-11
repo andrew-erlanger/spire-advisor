@@ -63,7 +63,13 @@ public static class UiLocator
             {
                 NRun? nrun = NRun.Instance;
                 IReadOnlyList<MegaCrit.Sts2.Core.Nodes.Potions.NPotionHolder>? holders =
+#if STS2_V0111
+                    nrun != null && GodotObject.IsInstanceValid(nrun) && nrun.GlobalUi?.TopBar?.PotionContainer?._potionHolders != null
+                        ? Assist.FindAll<MegaCrit.Sts2.Core.Nodes.Potions.NPotionHolder>(nrun.GlobalUi.TopBar.PotionContainer._potionHolders)
+                        : null;
+#else
                     nrun != null && GodotObject.IsInstanceValid(nrun) ? nrun.GlobalUi?.TopBar?.PotionContainer?.Holders : null;
+#endif
                 if (holders != null && a.Source.Index >= 0 && a.Source.Index < holders.Count)
                 {
                     Add(into, holders[a.Source.Index], 0);
@@ -151,7 +157,15 @@ public static class UiLocator
                 }
                 else if (a.Verb == Verb.ChooseOption)
                 {
+#if STS2_V0111
+                    var col = t._relicCollection != null && GodotObject.IsInstanceValid(t._relicCollection) ? t._relicCollection : null;
+                    IReadOnlyList<MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic.NTreasureRoomRelicHolder>? holders = col == null ? null
+                        : (MegaCrit.Sts2.Core.Runs.RunManager.Instance.DebugOnlyGetState()?.Players.Count > 1
+                            ? (IReadOnlyList<MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic.NTreasureRoomRelicHolder>)col._multiplayerHolders
+                            : new[] { col.SingleplayerRelicHolder });
+#else
                     var holders = t._relicCollection != null && GodotObject.IsInstanceValid(t._relicCollection) ? t._relicCollection.HoldersInUse : null;
+#endif
                     Add(into, holders != null && a.Source.Index >= 0 && a.Source.Index < holders.Count ? holders[a.Source.Index] : null, 0);
                 }
                 else
@@ -169,7 +183,11 @@ public static class UiLocator
                 else
                 {
                     Add(into, a.Verb == Verb.Skip
+#if STS2_V0111
+                        ? null
+#else
                         ? bs._skipButton
+#endif
                         : Assist.FindAll<NCardBundle>(bs).FirstOrDefault(b => GodotObject.IsInstanceValid(b) && ReferenceEquals(b.Bundle, a.Source.Object))?.Hitbox, 0);
                 }
                 return;
@@ -388,11 +406,29 @@ public sealed class Highlighter
     }
 
     private readonly CanvasLayer _layer;
+    private readonly Control _fxCanvas;
     private readonly List<Mark> _marks = new List<Mark>();
     private readonly List<UiTarget> _tmp = new List<UiTarget>(4);
     private readonly float _scale;
     private int _used;
     private double _t;
+
+    // Live Matrix Bezier targeting arc state (rank-0 card/potion -> target creature)
+    private bool _hasArc;
+    private Rect2 _arcSrcRect;
+    private Rect2 _arcDstRect;
+    private double _topProb = 1.0;
+    private bool _holdMode;
+
+    // Floating over-the-head callouts ("?? BLUNDER", "!! BRILLIANT")
+    private sealed class FloatingCallout
+    {
+        public Creature? Creature;
+        public Label Label = null!;
+        public double Age;
+        public double Duration = 3.0;
+    }
+    private readonly List<FloatingCallout> _callouts = new List<FloatingCallout>(6);
 
     public bool Enabled = true;
 
@@ -401,6 +437,49 @@ public sealed class Highlighter
         _scale = scale;
         _layer = new CanvasLayer { Layer = 89, Name = "SpireAdvisorHighlights" };
         parent.AddChild(_layer);
+        _fxCanvas = new Control
+        {
+            Name = "SpireAdvisorTargetingFx",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        _fxCanvas.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        _fxCanvas.Draw += DrawTargetingFx;
+        _layer.AddChild(_fxCanvas);
+    }
+
+    public void SetHoldMode(bool hold) => _holdMode = hold;
+
+    /// <summary>Spawns a floating comic callout (e.g. "?? BLUNDER") right above a player/creature sprite.</summary>
+    public void FlashCallout(Creature creature, string text, bool isBlunder)
+    {
+        if (creature == null) return;
+        Label lbl = new Label
+        {
+            Text = text,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = true,
+        };
+        Color bg = isBlunder ? new Color(0.86f, 0.11f, 0.24f, 0.96f) : new Color(0.06f, 0.78f, 0.62f, 0.96f);
+        Color border = isBlunder ? new Color(1.0f, 0.62f, 0.68f, 1.0f) : new Color(0.75f, 1.0f, 0.95f, 1.0f);
+        StyleBoxFlat sb = new StyleBoxFlat
+        {
+            BgColor = bg,
+            BorderColor = border,
+            ShadowColor = new Color(bg.R, bg.G, bg.B, 0.55f),
+            ShadowSize = (int)(14 * _scale),
+        };
+        sb.SetBorderWidthAll(Math.Max(2, (int)(2 * _scale)));
+        sb.SetCornerRadiusAll((int)(8 * _scale));
+        sb.ContentMarginLeft = sb.ContentMarginRight = 10 * _scale;
+        sb.ContentMarginTop = sb.ContentMarginBottom = 4 * _scale;
+        lbl.AddThemeStyleboxOverride("normal", sb);
+        lbl.AddThemeFontSizeOverride("font_size", (int)(17 * _scale));
+        lbl.AddThemeColorOverride("font_color", isBlunder ? new Color(1f, 0.97f, 0.97f) : new Color(0.02f, 0.08f, 0.10f));
+        Font? font = Hud.BoldFont ?? Hud.BodyFont;
+        if (font != null) lbl.AddThemeFontOverride("font", font);
+        _layer.AddChild(lbl);
+        _layer.MoveChild(lbl, -1);
+        _callouts.Add(new FloatingCallout { Creature = creature, Label = lbl, Age = 0, Duration = 3.0 });
     }
 
     public void Dispose()
@@ -441,6 +520,8 @@ public sealed class Highlighter
             _marks[i].Badge.Visible = false;
         }
         _used = 0;
+        _hasArc = false;
+        _fxCanvas.QueueRedraw();
     }
 
     /// <summary>Marks the actions of <paramref name="ranked"/> (row index, probability, already merged by label) on the game UI.</summary>
@@ -453,6 +534,7 @@ public sealed class Highlighter
             return;
         }
         bool zh = Labels.Chinese;
+        _topProb = ranked.Count > 0 ? ranked[0].prob : 1.0;
         HashSet<Control> taken = new HashSet<Control>();
         for (int rank = 0; rank < ranked.Count; rank++)
         {
@@ -478,17 +560,20 @@ public sealed class Highlighter
                 m.Badge.Text = t.Role == 1
                     ? (zh ? "目标" : "target")
                     : rank == 0 ? (auto ? (zh ? "自动 " : "auto ") : (zh ? "推荐 " : "best ")) + pct : (rank + 1) + "  " + pct;
-                Color c = rank == 0 ? Hud.Gold : new Color(0.55f, 0.80f, 0.86f);
-                m.Style.BorderColor = t.Role == 1 ? new Color(0.92f, 0.43f, 0.35f) : c;
-                m.Style.BgColor = rank == 0 && t.Role == 0 ? new Color(Hud.Gold, 0.10f) : new Color(0, 0, 0, 0);
-                m.Style.ShadowSize = rank == 0 ? (int)(10 * _scale) : 0;
+                Color topCol = _holdMode ? Hud.Magenta : (_topProb >= 0.65 ? Hud.Gold : Hud.Mid);
+                Color c = rank == 0 ? topCol : Hud.Cyan;
+                m.Style.BorderColor = t.Role == 1 ? topCol : c;
+                m.Style.BgColor = rank == 0 && t.Role == 0 ? new Color(topCol, 0.12f) : new Color(0, 0, 0, 0);
+                m.Style.ShadowColor = new Color(topCol, 0.45f);
+                m.Style.ShadowSize = rank == 0 ? (int)(14 * _scale) : 0;
                 m.Style.SetBorderWidthAll(Math.Max(1, (int)((rank == 0 ? 3 : 2) * _scale)));
-                m.Badge.AddThemeColorOverride("font_color", rank == 0 && t.Role == 0 ? new Color(0.08f, 0.07f, 0.05f) : Hud.Cream);
+                m.Badge.AddThemeColorOverride("font_color", rank == 0 && t.Role == 0 ? new Color(0.02f, 0.06f, 0.08f) : Hud.Cream);
                 StyleBoxFlat badgeBox = (StyleBoxFlat)m.Badge.GetThemeStylebox("normal");
-                badgeBox.BgColor = t.Role == 1 ? new Color(0.55f, 0.18f, 0.14f, 0.92f) : rank == 0 ? new Color(Hud.Gold, 0.95f) : new Color(0.08f, 0.10f, 0.13f, 0.88f);
+                badgeBox.BgColor = t.Role == 1 ? new Color(0.06f, 0.16f, 0.22f, 0.94f) : rank == 0 ? new Color(topCol, 0.96f) : new Color(0.04f, 0.08f, 0.14f, 0.90f);
             }
         }
-        // the recommended action's frame and badge are drawn last, i.e. on top of neighbouring marks (small crystal cells)
+        // Draw targeting FX above frames and badges of rank > 0, with rank-0 badges crisply on top
+        _layer.MoveChild(_fxCanvas, -1);
         for (int i = 0; i < _used; i++)
         {
             if (_marks[i].Rank == 0)
@@ -533,6 +618,8 @@ public sealed class Highlighter
     {
         _t += delta;
         float pulse = 0.65f + 0.35f * (float)Math.Sin(_t * 5.0);
+        bool foundSrc = false, foundDst = false;
+        Rect2 srcR = default, dstR = default;
         for (int i = 0; i < _used; i++)
         {
             Mark m = _marks[i];
@@ -584,7 +671,128 @@ public sealed class Highlighter
             }
             m.Badge.Position = pos;
             m.Badge.Visible = true;
+            if (m.Rank == 0 && m.Role == 0) { foundSrc = true; srcR = r; }
+            else if (m.Rank == 0 && m.Role == 1) { foundDst = true; dstR = r; }
         }
+        _hasArc = Enabled && foundSrc && foundDst;
+        if (_hasArc)
+        {
+            _arcSrcRect = srcR;
+            _arcDstRect = dstR;
+            _fxCanvas.QueueRedraw();
+        }
+        else if (_fxCanvas.Visible)
+        {
+            _fxCanvas.QueueRedraw();
+        }
+        UpdateCallouts(delta);
+    }
+
+    private void UpdateCallouts(double delta)
+    {
+        if (_callouts.Count == 0) return;
+        NCombatRoom? combat = NCombatRoom.Instance;
+        bool combatValid = combat != null && GodotObject.IsInstanceValid(combat);
+        for (int i = _callouts.Count - 1; i >= 0; i--)
+        {
+            FloatingCallout fc = _callouts[i];
+            fc.Age += delta;
+            if (fc.Age >= fc.Duration || !GodotObject.IsInstanceValid(fc.Label))
+            {
+                if (GodotObject.IsInstanceValid(fc.Label)) fc.Label.QueueFree();
+                _callouts.RemoveAt(i);
+                continue;
+            }
+            Control? hitbox = combatValid && fc.Creature != null ? combat!.GetCreatureNode(fc.Creature)?.Hitbox : null;
+            if (hitbox == null || !GodotObject.IsInstanceValid(hitbox) || !hitbox.IsVisibleInTree())
+            {
+                fc.Label.Visible = false;
+                continue;
+            }
+            Rect2 r = ScreenRect(hitbox);
+            fc.Label.ResetSize();
+            Vector2 bs = fc.Label.Size;
+            float prog = (float)(fc.Age / fc.Duration);
+            float rise = (28f + 56f * prog) * _scale;
+            float wobble = prog < 0.18f ? (float)Math.Sin(fc.Age * 45.0) * 5f * _scale : 0f;
+            float alpha = prog > 0.72f ? Math.Clamp(1f - (prog - 0.72f) / 0.28f, 0f, 1f) : 1f;
+            Vector2 vp = hitbox.GetViewportRect().Size;
+            float x = r.Position.X + r.Size.X * 0.5f - bs.X * 0.5f + wobble;
+            float y = r.Position.Y - bs.Y - rise;
+            if (vp.X > 0) x = Math.Clamp(x, 8f, Math.Max(8f, vp.X - bs.X - 8f));
+            if (vp.Y > 0) y = Math.Clamp(y, 8f, Math.Max(8f, vp.Y - bs.Y - 8f));
+            fc.Label.Position = new Vector2(x, y);
+            fc.Label.Modulate = new Color(1f, 1f, 1f, alpha);
+            fc.Label.Visible = true;
+        }
+    }
+
+    private void DrawTargetingFx()
+    {
+        if (!_hasArc) return;
+        Color col = _holdMode ? Hud.Magenta : (_topProb >= 0.65 ? Hud.Gold : Hud.Mid);
+        Vector2 p0 = new Vector2(_arcSrcRect.Position.X + _arcSrcRect.Size.X * 0.5f, _arcSrcRect.Position.Y + 6f * _scale);
+        Vector2 p2 = new Vector2(_arcDstRect.Position.X + _arcDstRect.Size.X * 0.5f, _arcDstRect.Position.Y + _arcDstRect.Size.Y * 0.45f);
+        Vector2 mid = (p0 + p2) * 0.5f;
+        float dist = p0.DistanceTo(p2);
+        float arch = Math.Clamp(dist * 0.28f, 60f * _scale, 240f * _scale);
+        Vector2 p1 = new Vector2(mid.X, Math.Min(p0.Y, p2.Y) - arch);
+
+        const int segs = 28;
+        Vector2[] pts = new Vector2[segs + 1];
+        for (int i = 0; i <= segs; i++)
+        {
+            float u = (float)i / segs;
+            float inv = 1f - u;
+            pts[i] = inv * inv * p0 + 2f * inv * u * p1 + u * u * p2;
+        }
+
+        // Layered neon glow arc (outer aura + mid neon + hot core)
+        float glowPulse = 0.85f + 0.15f * (float)Math.Sin(_t * 6.0);
+        _fxCanvas.DrawPolyline(pts, new Color(col, 0.16f * glowPulse), 15f * _scale, antialiased: true);
+        _fxCanvas.DrawPolyline(pts, new Color(col, 0.46f * glowPulse), 6.2f * _scale, antialiased: true);
+        _fxCanvas.DrawPolyline(pts, new Color(0.90f, 1.0f, 0.98f, 0.92f), 2.2f * _scale, antialiased: true);
+
+        // Animated energy pulses streaming from card -> target along curve
+        const int beads = 6;
+        for (int b = 0; b < beads; b++)
+        {
+            float u = (float)(((b / (double)beads) + _t * 0.65) % 1.0);
+            float inv = 1f - u;
+            Vector2 bp = inv * inv * p0 + 2f * inv * u * p1 + u * u * p2;
+            float fade = (float)Math.Sin(u * Math.PI);
+            _fxCanvas.DrawCircle(bp, 8.5f * _scale, new Color(col, 0.28f * fade));
+            _fxCanvas.DrawCircle(bp, 3.6f * _scale, new Color(1f, 1f, 1f, 0.95f * fade));
+        }
+
+        // Crisp arrowhead pointing along curve tangent at target
+        Vector2 dir = (pts[segs] - pts[segs - 2]).Normalized();
+        Vector2 perp = new Vector2(-dir.Y, dir.X);
+        float ah = 15f * _scale;
+        float aw = 8.5f * _scale;
+        Vector2 tip = p2;
+        Vector2[] arrow = new[] { tip, tip - dir * ah + perp * aw, tip - dir * ah - perp * aw };
+        _fxCanvas.DrawColoredPolygon(arrow, col);
+
+        // Pulsing holographic corner-bracket targeting reticle around target
+        float pad = (8f + 3.5f * (float)Math.Sin(_t * 5.5)) * _scale;
+        float x0 = _arcDstRect.Position.X - pad, y0 = _arcDstRect.Position.Y - pad;
+        float x1 = _arcDstRect.End.X + pad, y1 = _arcDstRect.End.Y + pad;
+        float arm = Math.Min(24f * _scale, Math.Min(_arcDstRect.Size.X, _arcDstRect.Size.Y) * 0.32f);
+        float bw = 3.0f * _scale;
+        Color bcol = new Color(col, 0.92f);
+        // Top-left
+        _fxCanvas.DrawLine(new Vector2(x0, y0), new Vector2(x0 + arm, y0), bcol, bw, true);
+        _fxCanvas.DrawLine(new Vector2(x0, y0), new Vector2(x0, y0 + arm), bcol, bw, true);
+        // Top-right
+        _fxCanvas.DrawLine(new Vector2(x1, y0), new Vector2(x1 - arm, y0), bcol, bw, true);
+        _fxCanvas.DrawLine(new Vector2(x1, y0), new Vector2(x1, y0 + arm), bcol, bw, true);
+        // Bottom-left
+        _fxCanvas.DrawLine(new Vector2(x0, y1), new Vector2(x0 + arm, y1), bcol, bw, true);
+        _fxCanvas.DrawLine(new Vector2(x0, y1), new Vector2(x0, y1 - arm), bcol, bw, true);
+        // Bottom-right
+        _fxCanvas.DrawLine(new Vector2(x1, y1), new Vector2(x1 - arm, y1), bcol, bw, true);
+        _fxCanvas.DrawLine(new Vector2(x1, y1), new Vector2(x1, y1 - arm), bcol, bw, true);
     }
 
     /// <summary>The node's bounding box in viewport coordinates (the space of the mod's CanvasLayer), rotation / scale included.</summary>

@@ -127,7 +127,11 @@ public sealed class TopBarWinRate : IDisposable
         _renderedPwin = double.NaN;
         _renderedZh = null;
 
+#if STS2_V0111
+        Container? right = topBar.Timer?.GetParent() as Container ?? topBar.GetNodeOrNull<Container>("%RightContainer");
+#else
         Container? right = topBar.RightContainer;
+#endif
         if (right == null || !GodotObject.IsInstanceValid(right) || right.GetChildCount() == 0)
         {
             return;

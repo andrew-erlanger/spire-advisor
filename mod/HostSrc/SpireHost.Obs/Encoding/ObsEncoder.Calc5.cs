@@ -11,8 +11,10 @@ using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Cards;
+#if !STS2_V0111
 using MegaCrit.Sts2.Core.Models.Dread;
 using MegaCrit.Sts2.Core.Models.Dread.Dominions;
+#endif
 using MegaCrit.Sts2.Core.Models.Enchantments;
 using MegaCrit.Sts2.Core.Models.Monsters;
 using MegaCrit.Sts2.Core.Models.Potions;
@@ -217,6 +219,11 @@ public sealed partial class ObsEncoder
 
     private void EncodeActDominion(int[] g)
     {
+#if STS2_V0111
+        g[Gl.ActDominion] = ActDominion.None;
+        g[Gl.ActDominionFlags] = 0;
+    }
+#else
         DominionModel? runDom = _run.Dominion;
         DominionModel? combatDom = _inCombat ? _cs?.Dominion : null;
         DominionModel? active = _inCombat ? combatDom : runDom;
@@ -289,6 +296,7 @@ public sealed partial class ObsEncoder
             _ => ActDominion.Unknown,
         };
     }
+#endif
 
     // =====================================================================================================
     //  Feature (b): Exact SlipperyPower Multi-Hit & Poison Simulation
@@ -683,7 +691,11 @@ public sealed partial class ObsEncoder
             int effRep = noRepExtra ? 1 : c.ReplayMult;
             int peBase = 0;
             int peFull = 0;
+#if STS2_V0111
+            if (aims)
+#else
             if (aims && !(Options.CalcClassTruthMisc && c.Model is Nail && !ArrowCmd.CreatureIsImpaledByArrow(enemy)))
+#endif
             {
                 peBase = CalcPreSlipperyCardHit(in c, player, enemy, skipAllOnce);
                 peFull = skipAllOnce != 0 ? CalcPreSlipperyCardHit(in c, player, enemy, 0) : peBase;
@@ -1111,7 +1123,11 @@ public sealed partial class ObsEncoder
                 : (enemy != null && !skipEnemyTurn
                     ? (slipAmt > 0 ? CalcPostSlipperyPoisonDmg(enemy, slipAmt) : Math.Max(0, _w.Get(T.Creatures, r, CreatureC.PoisonNextTurn)))
                     : 0);
+#if STS2_V0111
+            int expDmg = f >= 0 ? _calc5FoeExplosive[f] : 0;
+#else
             int expDmg = f >= 0 ? _calc5FoeExplosive[f] : (enemy?.GetPowerAmount<ExplosivePower>() ?? 0);
+#endif
             int steamAmt = f >= 0 ? _calc5FoeSteamEruption[f] : (enemy?.GetPowerAmount<SteamEruptionPower>() ?? 0);
             int deathBlowDmg = f >= 0 ? _calc5FoeDeathBlowDmg[f] : 0;
             int sandpitAmt = f >= 0 ? _calc5FoeSandpitAmt[f] : 0;
@@ -1474,7 +1490,16 @@ public sealed partial class ObsEncoder
     private int CalcPotionHitDamage(Player player, Creature target, decimal baseDmg, ValueProp props, out int hpLost)
     {
         decimal mod = _hooks.ModifyDamage(_run, _cs, target, player.Creature, baseDmg, props, null, null, ModifyDamageHookType.All, CardPreviewMode.None);
+#if STS2_V0111
+        int tot = Math.Max(0, (int)mod);
+        hpLost = Math.Max(0, tot - target.Block);
+        return tot;
+#else
+#if STS2_V0115
         List<DamageResult> results = CreatureCmd.GetDamageResultsPreview(_run, _cs, target, mod, props, player.Creature, null!, DamagePreviewTiming.Immediate);
+#else
+        List<DamageResult> results = CreatureCmd.GetDamageResultsPreview(_run, _cs, target, mod, props, player.Creature, null!);
+#endif
         int tot = 0;
         int unblk = 0;
         for (int i = 0; i < results.Count; i++)
@@ -1484,6 +1509,7 @@ public sealed partial class ObsEncoder
         }
         hpLost = Math.Max(0, unblk);
         return Math.Max(0, tot);
+#endif
     }
 
     private int SimCalc5Loss(
@@ -2700,6 +2726,21 @@ public sealed partial class ObsEncoder
                         _calc5SkipEnemyTurn, default, default, 0, default);
                 }
             }
+#if STS2_V0111
+            else if (pot is FocusPotion || pot is StarPotion || pot is KingsCourage
+                     || pot is PotionOfCapacity || pot is EssenceOfDarkness || pot is CunningPotion || pot is PotOfGhouls
+                     || pot is Duplicator || pot is GigantificationPotion || pot is StableSerum || pot is SoldiersStew
+                     || pot is BlessingOfTheForge)
+            {
+                deterministic = true;
+                flags |= PotCalcFlag.GrantsUtilityBuff;
+                if (pot is FocusPotion) auxAmt = Math.Max(0, pot.DynamicVars["FocusPower"].IntValue);
+                else if (pot is StarPotion) auxAmt = Math.Max(0, pot.DynamicVars.Stars.IntValue);
+                else if (pot is KingsCourage) auxAmt = Math.Max(0, pot.DynamicVars.Forge.IntValue);
+                else if (pot is PotionOfCapacity) auxAmt = Math.Max(0, pot.DynamicVars.Repeat.IntValue);
+                else if (pot is EssenceOfDarkness) auxAmt = Math.Max(0, pcs.OrbQueue.Capacity);
+                else if (pot is CunningPotion || pot is PotOfGhouls) auxAmt = Math.Min(handFree, Math.Max(0, pot.DynamicVars.Cards.IntValue));
+#else
             else if (pot is FocusPotion || pot is StarPotion || pot is KingsCourage || pot is PrecisionPotion
                      || pot is PotionOfCapacity || pot is EssenceOfDarkness || pot is CunningPotion || pot is PotOfGhouls
                      || pot is Duplicator || pot is GigantificationPotion || pot is StableSerum || pot is SoldiersStew
@@ -2714,6 +2755,7 @@ public sealed partial class ObsEncoder
                 else if (pot is PotionOfCapacity) auxAmt = Math.Max(0, pot.DynamicVars.Repeat.IntValue);
                 else if (pot is EssenceOfDarkness) auxAmt = Math.Max(0, pcs.OrbQueue.Capacity);
                 else if (pot is CunningPotion || pot is PotOfGhouls || pot is CrystallineEuphoria) auxAmt = Math.Min(handFree, Math.Max(0, pot.DynamicVars.Cards.IntValue));
+#endif
                 else if (pot is Duplicator) auxAmt = 1;
                 else if (pot is GigantificationPotion) auxAmt = Math.Max(1, pot.DynamicVars["GigantificationPower"].IntValue);
                 else if (pot is StableSerum) auxAmt = Math.Max(0, pot.DynamicVars.Repeat.IntValue);
@@ -2772,10 +2814,12 @@ public sealed partial class ObsEncoder
                     bool hasSozu = player.GetRelic<Sozu>() != null;
                     auxAmt = hasSozu ? 0 : Math.Max(0, player.PotionSlots.Count - Math.Max(0, heldCountBySeat[seat] - 1));
                 }
+#if !STS2_V0111
                 else if (pot is BottledSong)
                 {
                     auxAmt = Math.Min(handFree, 3);
                 }
+#endif
                 else if (isSeatCalc && (pot is Duplicator || pot is LiquidMemories || pot is DropletOfPrecognition || pot is TouchOfInsanity))
                 {
                     Calc6r5EvalCardChoicePotion(
@@ -2789,7 +2833,11 @@ public sealed partial class ObsEncoder
                         ref hpLossMinWithPot, ref foeKillsWithPot,
                         ref lethalEnabling, ref killsAttacker, ref potKillsAllRequired);
                 }
+#if STS2_V0111
+                int aimGain = 0;
+#else
                 int aimGain = pot is PrecisionPotion ? auxAmt : 0;
+#endif
                 if (isSeatCalc && (strGain > 0 || aimGain > 0 || energyGain > 0))
                 {
                     bool isDirectDmgPot = pot is FirePotion or PotionShapedRock or ExplosiveAmpoule or FoulPotion;

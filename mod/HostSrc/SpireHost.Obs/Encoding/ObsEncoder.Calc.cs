@@ -1935,6 +1935,7 @@ public sealed partial class ObsEncoder
             bool isOstyAttack = false;
             foreach (CardTag tag in card.Tags)
             {
+#if !STS2_V0111
                 if (tag == CardTag.Shoot)
                 {
                     usesArrow = true;
@@ -1943,7 +1944,9 @@ public sealed partial class ObsEncoder
                 {
                     isWahOrCho = true;
                 }
-                else if (tag == CardTag.OstyAttack)
+                else
+#endif
+                if (tag == CardTag.OstyAttack)
                 {
                     isOstyAttack = true;
                 }
@@ -1962,7 +1965,11 @@ public sealed partial class ObsEncoder
             c.SecondWindPer = 0;
             c.SecondWindSlot0Per = 0;
             c.SecondWind2xPer = 0;
+#if STS2_V0111
+            c.IsTheMoon = false;
+#else
             c.IsTheMoon = Options.CalcClassTruthMisc && card is TheMoon;
+#endif
             c.SelfHpLoss = 0;
             if (Options.CalcClassTruthMisc && (card is BloodWall || card is Hemokinesis || card is Breakthrough)
                 && card.DynamicVars.TryGetValue("HpLoss", out DynamicVar? selfHpDv))
@@ -2044,6 +2051,7 @@ public sealed partial class ObsEncoder
             if (!c.IsX && !c.IsStarX && c.Tt is not (TargetType.AnyAlly or TargetType.AllAllies or TargetType.AnyPlayer))
             {
                 int blockGains = 1;
+#if !STS2_V0111
                 if (Options.CalcFoolDoubleBlock)
                 {
                     if (card is ChoLimbs)
@@ -2055,6 +2063,7 @@ public sealed partial class ObsEncoder
                         blockGains = 2;
                     }
                 }
+#endif
                 if (Options.CalcNecroRegentTruth && card is DeathsDoor && doomAppliedThisTurn)
                 {
                     blockGains = 1 + Math.Max(0, card.DynamicVars.Repeat.IntValue);
@@ -2086,9 +2095,13 @@ public sealed partial class ObsEncoder
                 }
                 // ChoKi refunds the exact StretchPower amount it consumed during OnPlay, so it gets its full Stretch
                 // block without consuming the one-shot StretchBonus slot for subsequent block cards or replays.
+#if STS2_V0111
+                bool stretchApplies = false;
+#else
                 bool stretchApplies = Options.CalcFoolStretchOnce && stretchAmt > 0 && _cs != null
                     && card is not ChoKi
                     && ((ownBlockAllowed && card.GainsBlock) || (card.Enchantment?.GainsBlock ?? false));
+#endif
                 int b = 0;
                 bool hasOwnVar = ownBlockAllowed && (CalcVar(nv, _cCalcBlock, -1, out b) || CalcVar(nv, _cBlock, -1, out b));
                 int cardBlkNo = 0, cardBlkWithStretch = 0, cardBlkSlot0 = 0, cardBlk2x = 0;
@@ -2332,13 +2345,20 @@ public sealed partial class ObsEncoder
             {
                 c.HasHits = true;
             }
+#if !STS2_V0111
             else if (!c.HasHits && card is WahBlast)
             {
                 // WahBlast.cs: hitCount = HitsTwice ? 2 : 1, where HitsTwice = HasChoMelody || HasKiMelody.
                 // SEATS.MELODY_BITS packs Wah=1, Cho=2, Ki=4 for FOOL (ObsEncoder.Combat.cs:32-52).
+#if STS2_V0115
                 bool hitsTwice = (melodyBits & 6) != 0
                     || (melodyBits == 0 && player.Character.Id.Entry != "FOOL"
                         && (MelodyCmd.HasChoMelody(player) || MelodyCmd.HasKiMelody(player)));
+#else
+                bool hitsTwice = (melodyBits & 6) != 0
+                    || (melodyBits == 0 && player.Character.Id.Entry != "FOOL"
+                        && (MelodyCmd.PlayedChoThisTurn(player) || MelodyCmd.PlayedKiThisTurn(player)));
+#endif
                 h = hitsTwice ? 2 : 1;
                 if (hitsTwice && card.CombatState != null && card.Owner != null)
                 {
@@ -2346,6 +2366,7 @@ public sealed partial class ObsEncoder
                 }
                 c.HasHits = true;
             }
+#endif
             if (Options.CalcClassTruthMisc && card is Spite && !lostHpThisTurn)
             {
                 h = card.CombatState != null && card.Owner != null
@@ -3546,6 +3567,7 @@ public sealed partial class ObsEncoder
         int bestJudgementFreeMask = 0;
         bool bestJudgementIsBound = false;
         bool judgementAffordableAlone = false;
+#if !STS2_V0111
         if (Options.CalcClassTruthMisc && limits.MaxCards > 0 && limits.MaxSkills > 0)
         {
             for (int ci = 0; ci < nCand; ci++)
@@ -3588,6 +3610,7 @@ public sealed partial class ObsEncoder
                 }
             }
         }
+#endif
         bool bindCalcShivs = hasAnyShivCand && nFoe > 0;
         if (bindCalcShivs)
         {
@@ -4150,10 +4173,12 @@ public sealed partial class ObsEncoder
             return false;
         }
         int raw = dv is CalculatedVar cv ? (int)cv.Calculate(null) : dv.IntValue;
+#if !STS2_V0111
         if ((dv is HitCountVar || dv is CalculatedHitCountVar) && card.CombatState != null && card.Owner != null)
         {
             raw = (int)Hook.ModifyAttackHitCount(card.CombatState, DamageCmd.Attack(0m).FromCard(card, null), raw);
         }
+#endif
         hits = Math.Max(raw, 0);
         return true;
     }
@@ -4254,13 +4279,21 @@ public sealed partial class ObsEncoder
         {
             num = _hooks.ModifyDamage(_run, _cs, target, player.Creature, baseDmg, ValueProp.Move, shivCard, null, ModifyDamageHookType.All, CardPreviewMode.Normal);
         }
+#if STS2_V0111
+        return Math.Max(0, (int)num);
+#else
+#if STS2_V0115
         List<DamageResult> results = CreatureCmd.GetDamageResultsPreview(_run, _cs, target, num, ValueProp.Move, player.Creature, shivCard, DamagePreviewTiming.Immediate);
+#else
+        List<DamageResult> results = CreatureCmd.GetDamageResultsPreview(_run, _cs, target, num, ValueProp.Move, player.Creature, shivCard);
+#endif
         int sum = 0;
         for (int i = 0; i < results.Count; i++)
         {
             sum += results[i].TotalDamage + results[i].OverkillDamage;
         }
         return Math.Max(0, sum);
+#endif
     }
 
     private void CalcShivDamagePair(Player player, Creature target, CardModel shivCard, decimal baseDmg, int pbLiveAmt, out int withPb, out int noPb)
@@ -4315,13 +4348,21 @@ public sealed partial class ObsEncoder
     private int CalcCardDmgWithSkip(Player player, Creature enemy, CardModel card, decimal rawBase, ValueProp props, Creature? dealer, int skipMask)
     {
         decimal num = _hooks.ModifyDamageSkipping(_run, _cs, enemy, dealer, rawBase, props, card, skipMask);
+#if STS2_V0111
+        return Math.Max(0, (int)num);
+#else
+#if STS2_V0115
         List<DamageResult> results = CreatureCmd.GetDamageResultsPreview(_run, _cs, enemy, num, props, player.Creature, card, DamagePreviewTiming.Immediate);
+#else
+        List<DamageResult> results = CreatureCmd.GetDamageResultsPreview(_run, _cs, enemy, num, props, player.Creature, card);
+#endif
         int sum = 0;
         for (int i = 0; i < results.Count; i++)
         {
             sum += results[i].TotalDamage + results[i].OverkillDamage;
         }
         return Math.Max(0, sum);
+#endif
     }
 
     private bool TryGetCardDamageSource(in CalcCard c, Player player, Creature enemy, out decimal rawBase, out ValueProp props, out Creature? dealer, out bool isArrow, out bool isOsty)
@@ -4335,7 +4376,11 @@ public sealed partial class ObsEncoder
                 props = cdv.Props;
                 isOsty = cdv.IsFromOsty;
                 dealer = isOsty ? player.Osty : player.Creature;
+#if STS2_V0111
+                isArrow = false;
+#else
                 isArrow = props.HasFlag(ValueProp.FromArrow);
+#endif
                 return true;
             }
             if (c.DmgVar == _cDamage)
@@ -4346,7 +4391,11 @@ public sealed partial class ObsEncoder
                     props = dv.Props;
                     isOsty = false;
                     dealer = player.Creature;
-                    isArrow = props.HasFlag(ValueProp.FromArrow);
+    #if STS2_V0111
+                isArrow = false;
+#else
+                isArrow = props.HasFlag(ValueProp.FromArrow);
+#endif
                     return true;
                 }
                 if (c.DmgAllowEnchant && card.Enchantment != null && card.Enchantment.DynamicVars.TryGetValue("Damage", out DynamicVar? edv0) && edv0 is DamageVar edv)
@@ -4355,7 +4404,11 @@ public sealed partial class ObsEncoder
                     props = edv.Props;
                     isOsty = false;
                     dealer = player.Creature;
-                    isArrow = props.HasFlag(ValueProp.FromArrow);
+    #if STS2_V0111
+                isArrow = false;
+#else
+                isArrow = props.HasFlag(ValueProp.FromArrow);
+#endif
                     return true;
                 }
             }
@@ -4365,7 +4418,11 @@ public sealed partial class ObsEncoder
                 props = odv.Props;
                 isOsty = true;
                 dealer = player.Osty;
+#if STS2_V0111
+                isArrow = false;
+#else
                 isArrow = props.HasFlag(ValueProp.FromArrow);
+#endif
                 return true;
             }
         }
@@ -4564,10 +4621,12 @@ public sealed partial class ObsEncoder
                 int nv = _w.CollectVarsOf(T.Cards, c.Row, _calcVarIdx);
                 pe = CalcVar(nv, c.DmgVar, e, out int targeted, c.DmgAllowEnchant) ? targeted : c.DmgUntargeted;
             }
+#if !STS2_V0111
             if (Options.CalcClassTruthMisc && c.Model is Nail && !ArrowCmd.CreatureIsImpaledByArrow(enemy))
             {
                 pe = 0;
             }
+#endif
             // e is hittable here (the caller skips the rest)
             bool aims;
             if (Options.CalcClassTruthMisc && c.Model is MementoMori)

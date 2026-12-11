@@ -49,21 +49,31 @@ public static class InputLog
     {
         PatchCount = 0;
         Patch(h, typeof(ActionQueueSynchronizer), nameof(ActionQueueSynchronizer.RequestEnqueue), nameof(PreEnqueue));
+#if STS2_V0111
+        Patch(h, typeof(MapSelectionSynchronizer), nameof(MapSelectionSynchronizer.PlayerVotedForMapCoord), nameof(PreMapVote));
+#else
         Patch(h, typeof(MapSelectionSynchronizer), nameof(MapSelectionSynchronizer.OnLocalPlayerVotedFor), nameof(PreMapVote));
+#endif
         Patch(h, typeof(EventSynchronizer), nameof(EventSynchronizer.ChooseLocalOption), nameof(PreEventOption));
         Patch(h, typeof(RestSiteSynchronizer), nameof(RestSiteSynchronizer.ChooseLocalOption), nameof(PreRestOption));
+#if !STS2_V0111
         Patch(h, typeof(MerchantSynchronizer), nameof(MerchantSynchronizer.PurchaseLocalEntry), nameof(PrePurchase));
+#endif
         Patch(h, typeof(RewardsSetSynchronizer), nameof(RewardsSetSynchronizer.SelectLocalReward), nameof(PreReward));
         Patch(h, typeof(RewardsSetSynchronizer), nameof(RewardsSetSynchronizer.SkipLocalRewardsSet), nameof(PreProceed));
         Patch(h, typeof(TreasureRoomRelicSynchronizer), nameof(TreasureRoomRelicSynchronizer.PickRelicLocally), nameof(PreRelic));
         Patch(h, typeof(TreasureRoomRelicSynchronizer), nameof(TreasureRoomRelicSynchronizer.SkipRelicLocally), nameof(PreRelicSkip));
+#if !STS2_V0111
         Patch(h, typeof(RunManager), nameof(RunManager.Proceed), nameof(PreProceed));
+#endif
         Patch(h, typeof(RunManager), nameof(RunManager.ProceedFromTerminalRewardsScreen), nameof(PreProceed));
         Patch(h, typeof(ActChangeSynchronizer), nameof(ActChangeSynchronizer.SetLocalPlayerReady), nameof(PreProceed));
         Patch(h, typeof(NCardRewardSelectionScreen), nameof(NCardRewardSelectionScreen.SelectCard), nameof(PreRewardCard));
         Patch(h, typeof(NCardRewardSelectionScreen), nameof(NCardRewardSelectionScreen.OnAlternateRewardSelected), nameof(PreRewardAlternative));
         Patch(h, typeof(NChooseABundleSelectionScreen), nameof(NChooseABundleSelectionScreen.ConfirmSelection), nameof(PreBundleConfirm));
+#if !STS2_V0111
         Patch(h, typeof(NChooseABundleSelectionScreen), nameof(NChooseABundleSelectionScreen.OnSkipButtonReleased), nameof(PreBundleSkip));
+#endif
         Patch(h, typeof(CrystalSphereMinigame), nameof(CrystalSphereMinigame.CellClicked), nameof(PreCrystalCell));
         Patch(h, typeof(NTreasureRoom), nameof(NTreasureRoom.OnChestButtonReleased), nameof(PreOpenChest));
         Patch(h, typeof(NEventRoom), nameof(NEventRoom.OptionButtonClicked), nameof(PreEventOptionButton));
@@ -130,9 +140,9 @@ public static class InputLog
             return;
         }
         RunState? run = RunManager.Instance?.DebugOnlyGetState();
-        if (run != null && run.Players.Count == 1)
+        if (run != null && run.Players.Count > 0)
         {
-            Player player = run.Players[0];
+            Scanner.LocalSeat(run, out Player player);
             if (entry is MerchantPotionEntry pe
                 && (pe.Model == null || !player.HasOpenPotionSlots || !Hook.ShouldProcurePotion(run, player.Creature.CombatState, pe.Model, player)))
             {
@@ -153,7 +163,7 @@ public static class InputLog
             return;
         }
         RunState? run = RunManager.Instance?.DebugOnlyGetState();
-        if (run != null && run.Players.Count == 1 && !RoomDecisions.IsTakeEffective(reward, run.Players[0], run))
+        if (run != null && run.Players.Count > 0 && !RoomDecisions.IsTakeEffective(reward, (Scanner.LocalSeat(run, out var lp) >= 0 ? lp : run.Players[0]), run))
         {
             return;
         }

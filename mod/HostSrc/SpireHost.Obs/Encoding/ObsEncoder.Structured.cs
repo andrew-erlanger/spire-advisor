@@ -53,6 +53,7 @@ public sealed partial class ObsEncoder
                 }
             }
         }
+#if !STS2_V0111
         else if (ev is WuppyInTrouble)
         {
             if (b.TextKey is "WUPPY_IN_TROUBLE.pages.INITIAL.options.HELP_IMMEDIATELY"
@@ -65,6 +66,7 @@ public sealed partial class ObsEncoder
                 }
             }
         }
+#endif
         else if (ev is TeaMaster)
         {
             string? relicEntry = b.TextKey switch
@@ -83,6 +85,7 @@ public sealed partial class ObsEncoder
                 }
             }
         }
+#if !STS2_V0111
         else if (ev is ThermaeNonupeipe tn)
         {
             if (b.TextKey == "THERMAE_NONUPEIPE.pages.INITIAL.options.DRINK_WATERS")
@@ -126,6 +129,7 @@ public sealed partial class ObsEncoder
                 }
             }
         }
+#endif
         else if (ev is RanwidTheElder)
         {
             if (b.TextKey == "RANWID_THE_ELDER.pages.INITIAL.options.RELIC")

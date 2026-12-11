@@ -321,7 +321,9 @@ public static class Labels
         CardReward => T("卡牌奖励", "card reward"),
         SpecialCardReward s when s._card != null => Card(s._card),
         CardRemovalReward => T("移除一张牌", "card removal"),
+#if !STS2_V0111
         CardUpgradeReward => T("升级一张牌", "card upgrade"),
+#endif
         _ => r.GetType().Name,
     };
 

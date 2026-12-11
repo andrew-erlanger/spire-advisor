@@ -31,25 +31,26 @@ public sealed partial class ObsEncoder
     /// <summary>MelodyCmd.Walk(player, null).Held (Wah/Cho/Ki), shown as symbols by NFoolCombatUi.</summary>
     private static int MelodyBits(Player p)
     {
+#if STS2_V0111
+        return 0;
+#else
         if (p.Character.Id.Entry != "FOOL")
         {
             return 0; // only the Fool's combat UI shows the melody; the history query is pointless for others
         }
-        IReadOnlySet<CardTag> held = MelodyCmd.Walk(p, null).Held;
         int bits = 0;
-        if (held.Contains(CardTag.Wah))
-        {
-            bits |= 1;
-        }
-        if (held.Contains(CardTag.Cho))
-        {
-            bits |= 2;
-        }
-        if (held.Contains(CardTag.Ki))
-        {
-            bits |= 4;
-        }
+#if STS2_V0115
+        IReadOnlySet<CardTag> held = MelodyCmd.Walk(p, null).Held;
+        if (held.Contains(CardTag.Wah)) bits |= 1;
+        if (held.Contains(CardTag.Cho)) bits |= 2;
+        if (held.Contains(CardTag.Ki)) bits |= 4;
+#else
+        if (MelodyCmd.PlayedThisTurn(p, CardTag.Wah)) bits |= 1;
+        if (MelodyCmd.PlayedThisTurn(p, CardTag.Cho)) bits |= 2;
+        if (MelodyCmd.PlayedThisTurn(p, CardTag.Ki)) bits |= 4;
+#endif
         return bits;
+#endif
     }
 
     /// <summary>

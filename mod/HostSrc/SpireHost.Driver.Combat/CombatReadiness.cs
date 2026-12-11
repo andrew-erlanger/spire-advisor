@@ -97,6 +97,13 @@ public static class CombatReadiness
         {
             return NotReady.ActionsDisabledLocally;
         }
+#if STS2_V0111
+        NotReady qStatus = CheckQueueV0111(rm.ActionQueueSet, player.NetId);
+        if (qStatus != NotReady.Ready)
+        {
+            return qStatus;
+        }
+#else
         ActionQueueSet.ActionQueue? queue = FindQueue(rm.ActionQueueSet, player.NetId);
         if (queue == null)
         {
@@ -110,6 +117,7 @@ public static class CombatReadiness
         {
             return NotReady.QueueCancelling;
         }
+#endif
         return NotReady.Ready;
     }
 
@@ -129,9 +137,36 @@ public static class CombatReadiness
         {
             return false;
         }
+#if STS2_V0111
+        return false;
+#else
         return cm.CanUnEndTurn(player);
+#endif
     }
 
+#if STS2_V0111
+    private static NotReady CheckQueueV0111(ActionQueueSet set, ulong ownerId)
+    {
+        var list = typeof(ActionQueueSet).GetField("_actionQueues", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)?.GetValue(set) as System.Collections.IEnumerable;
+        if (list == null) return NotReady.Ready;
+        foreach (object q in list)
+        {
+            if (q == null) continue;
+            var t = q.GetType();
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+            object? oid = t.GetField("ownerId", flags)?.GetValue(q);
+            if (oid is ulong u && u == ownerId)
+            {
+                if (t.GetField("isPaused", flags)?.GetValue(q) is true) return NotReady.QueuePaused;
+                if (t.GetProperty("IsCancellingPlayCardActions", flags)?.GetValue(q) is true) return NotReady.QueueCancelling;
+                if (t.GetField("isCancellingPlayerDrivenCombatActions", flags)?.GetValue(q) is true) return NotReady.QueueCancelling;
+                if (t.GetField("isCancellingCombatActions", flags)?.GetValue(q) is true) return NotReady.QueueCancelling;
+                return NotReady.Ready;
+            }
+        }
+        return NotReady.Ready;
+    }
+#else
     internal static ActionQueueSet.ActionQueue? FindQueue(ActionQueueSet set, ulong ownerId)
     {
         List<ActionQueueSet.ActionQueue> queues = set._actionQueues;
@@ -144,6 +179,7 @@ public static class CombatReadiness
         }
         return null;
     }
+#endif
 
     /// <summary>Stall diagnostics (driver-spec-combat.md 1.5): what the core's one-line snapshot does not contain.</summary>
     public static string Describe(CombatManager cm, RunManager rm, IReadOnlyList<Player> seats)
@@ -169,6 +205,7 @@ public static class CombatReadiness
               .Append(" alive=").Append(p.Creature.IsAlive)
               .Append(" readyToEnd=").Append(cm.IsPlayerReadyToEndTurn(p))
               .Append(" inEffect=").Append(cm.IsExecutingCardOrPotionEffect(p));
+#if !STS2_V0111
             ActionQueueSet.ActionQueue? q = FindQueue(rm.ActionQueueSet, p.NetId);
             if (q != null)
             {
@@ -182,6 +219,7 @@ public static class CombatReadiness
                 }
                 sb.Append('}');
             }
+#endif
             sb.Append('}');
         }
         return sb.ToString();
