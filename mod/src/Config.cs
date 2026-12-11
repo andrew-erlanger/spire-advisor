@@ -82,6 +82,7 @@ public sealed class Config
 
     // ---- Watchable Auto-Play (ALL OFF by default; press F10 in-game to toggle) ----
     [JsonPropertyName("autoplay_enabled")] public bool AutoplayEnabled { get; set; } = false;
+    [JsonPropertyName("autoplay_mp_pause_votes")] public bool AutoplayMpPauseVotes { get; set; } = true;
     [JsonPropertyName("autoplay_auto_restart")] public bool AutoplayAutoRestart { get; set; } = false;
     [JsonPropertyName("autoplay_game_mode")] public string AutoplayGameMode { get; set; } = "AUTO";
     [JsonPropertyName("autoplay_character")] public string AutoplayCharacter { get; set; } = "AUTO";
@@ -282,6 +283,7 @@ public sealed class Config
         HighlightTopK = d.HighlightTopK;
         AssistClickEnabled = d.AssistClickEnabled;
         ShowTopbarWinrate = d.ShowTopbarWinrate;
+        AutoplayMpPauseVotes = d.AutoplayMpPauseVotes;
         AutoplayAutoRestart = d.AutoplayAutoRestart;
         AutoplayGameMode = d.AutoplayGameMode;
         AutoplayCharacter = d.AutoplayCharacter;

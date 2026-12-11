@@ -348,6 +348,14 @@ public sealed class SettingsPanel : IDisposable
             v => { _cfg.ShowTopbarWinrate = v; NotifyChanged(immediateSave: true); },
             expand: false);
 
+        HBoxContainer toggleRow3 = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        toggleRow3.AddThemeConstantOverride("separation", (int)(8 * _scale));
+        body.AddChild(toggleRow3);
+
+        AddTogglePill(toggleRow3, zh ? "联机投票/篝火暂停" : "MP: Pause Map/Events/Rest",
+            () => _cfg.AutoplayMpPauseVotes,
+            v => { _cfg.AutoplayMpPauseVotes = v; NotifyChanged(immediateSave: true); });
+
         if (_server != null)
         {
             HFlowContainer srvRow = new HFlowContainer { MouseFilter = Control.MouseFilterEnum.Ignore };

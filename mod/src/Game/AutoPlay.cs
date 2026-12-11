@@ -39,6 +39,7 @@ namespace SpireAdvisor.Game;
 public sealed class AutoPlay
 {
     public bool Enabled { get; set; }
+    public bool MpPauseVotes { get; set; } = true;
     public bool AutoRestart { get; set; }
     public string RestartGameMode { get; set; } = "AUTO";
     public string Character { get; set; } = "AUTO";
@@ -118,6 +119,7 @@ public sealed class AutoPlay
     /// <summary>Applies live configuration changes (e.g. from the in-game settings panel) immediately.</summary>
     public void ApplyConfig(Config cfg)
     {
+        MpPauseVotes = cfg.AutoplayMpPauseVotes;
         bool prevAutoRestart = AutoRestart;
         AutoRestart = cfg.AutoplayAutoRestart;
         if (!prevAutoRestart && AutoRestart)
@@ -387,12 +389,13 @@ public sealed class AutoPlay
 
         Decision d = scan.Decision;
 
-        // Multiplayer safety: NEVER auto-click on Map, Event, Treasure votes OR Campfires (human controls all 4)!
+        // Multiplayer safety: when MpPauseVotes is ON (default for playing with human friends), never auto-click
+        // Map, Event, Treasure votes, or Campfires. Toggle OFF in Settings for full-auto 4P spectator runs!
         RunState? activeRun = d.Episode?.Run ?? observedRun;
-        if (activeRun != null && activeRun.Players.Count > 1
+        if (MpPauseVotes && activeRun != null && activeRun.Players.Count > 1
             && d.Kind is DecisionKind.Map or DecisionKind.Event or DecisionKind.Treasure or DecisionKind.Rest)
         {
-            _liveBanner = $"⏸ AUTO PAUSED ({d.Kind}) — Your call in MP";
+            _liveBanner = $"⏸ AUTO PAUSED ({d.Kind}) — Your call in MP (toggle in Settings)";
             _pendingSig = 0;
             _allyHoldHash = 0;
             return;
@@ -431,9 +434,9 @@ public sealed class AutoPlay
                 _pendingSig = 0;
                 return;
             }
-            // Smart MP Combat HOLD: if a teammate has a clearly higher-priority move, wait up to 5s per board state
-            // so friends can apply buffs/Vulnerable first without ever deadlocking!
-            if (activeRun != null && activeRun.Players.Count > 1 && d.Kind == DecisionKind.Combat && loop.ShouldHoldForAlly)
+            // Smart MP Combat HOLD: when MpPauseVotes is ON (playing with friends), wait up to 5s per board state
+            // so friends can apply buffs/Vulnerable first. In Full-Auto MP (MpPauseVotes OFF), act smoothly without stalling.
+            if (MpPauseVotes && activeRun != null && activeRun.Players.Count > 1 && d.Kind == DecisionKind.Combat && loop.ShouldHoldForAlly)
             {
                 if (_allyHoldHash != loop.DecisionHash)
                 {

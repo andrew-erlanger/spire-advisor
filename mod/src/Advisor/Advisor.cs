@@ -1181,13 +1181,17 @@ public sealed class AdvisorLoop : IDisposable
                 }
             }
             string allyInfo = lowSeat >= 0 ? $" · lowest ally: S{lowSeat} {lowChar} {lowHp}/{lowMax} ({lowPct * 100:0}%)" : "";
-            return $"🔥 MP CAMPFIRE — Auto-Play paused (your call{allyInfo})";
+            return _cfg.AutoplayMpPauseVotes
+                ? $"🔥 MP CAMPFIRE — Auto-Play paused (your call{allyInfo})"
+                : $"🔥 MP CAMPFIRE — Full-Auto active ({allyInfo.TrimStart(' ', '·')})";
         }
 
         // 3. Multiplayer Group Votes: Map, Event, Treasure
         if (_shownKind is DecisionKind.Map or DecisionKind.Event or DecisionKind.Treasure)
         {
-            return "🗳 MP VOTE — Auto-Play paused (pick with friends, or F9)";
+            return _cfg.AutoplayMpPauseVotes
+                ? "🗳 MP VOTE — Auto-Play paused (pick with friends, or F9)"
+                : "🤖 MP FULL-AUTO — Voting automatically";
         }
 
         return null;
