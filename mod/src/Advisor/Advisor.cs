@@ -102,6 +102,8 @@ public sealed class AdvisorLoop : IDisposable
     private int _shownMySeat;
     private string _allyHoldText = "";
     private double _lastAutoBannerRefreshMs;
+    private string? _lastHudWarningText;
+    private bool _lastHudWarningSevere;
 
     // Running per-seat Blunder tracker (graded against pre-move policy logits + team V drop)
     private readonly int[] _seatBlunders = new int[4];
@@ -428,10 +430,10 @@ public sealed class AdvisorLoop : IDisposable
                 ConnectionStatus(null);
             }
             _autoPlay.Tick(this, now, paused: _settings.Visible || mismatchPaused || _modelSwitching);
-            if (_autoPlay.Enabled && now - _lastAutoBannerRefreshMs >= 100)
+            if (_autoPlay.Enabled && now - _lastAutoBannerRefreshMs >= 150)
             {
                 _lastAutoBannerRefreshMs = now;
-                UpdateMismatchWarning();
+                RefreshHudWarningOnly();
             }
             if (didStep)
             {
@@ -1197,6 +1199,22 @@ public sealed class AdvisorLoop : IDisposable
         return null;
     }
 
+    private void RefreshHudWarningOnly()
+    {
+        string? warn = BuildMismatchWarning(out bool severe);
+        string? coop = BuildCoopBanner(out bool coopSev);
+        string autoBanner = _autoPlay.LiveBanner;
+        string? displayWarn = !string.IsNullOrEmpty(warn) ? warn : (!string.IsNullOrEmpty(autoBanner) ? autoBanner : coop);
+        if (string.IsNullOrEmpty(warn)) severe = string.IsNullOrEmpty(autoBanner) && coopSev;
+        if (displayWarn == _lastHudWarningText && severe == _lastHudWarningSevere)
+        {
+            return;
+        }
+        _lastHudWarningText = displayWarn;
+        _lastHudWarningSevere = severe;
+        _hud.SetWarning(displayWarn, severe);
+    }
+
     private void UpdateMismatchWarning()
     {
         string? warn = BuildMismatchWarning(out bool severe);
@@ -1204,6 +1222,8 @@ public sealed class AdvisorLoop : IDisposable
         string autoBanner = _autoPlay.LiveBanner;
         string? displayWarn = !string.IsNullOrEmpty(warn) ? warn : (!string.IsNullOrEmpty(autoBanner) ? autoBanner : coop);
         if (string.IsNullOrEmpty(warn)) severe = string.IsNullOrEmpty(autoBanner) && coopSev;
+        _lastHudWarningText = displayWarn;
+        _lastHudWarningSevere = severe;
         _hud.SetWarning(displayWarn, severe);
         SyncSettingsModelState(warn, !string.IsNullOrEmpty(warn) && severe);
     }
