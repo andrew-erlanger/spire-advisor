@@ -816,7 +816,11 @@ internal sealed partial class HookCache
         }
         if (runGlobalHooks)
         {
+#if STS2_V0115
             Creature? effectiveTarget = dv.Props.HasFlag(ValueProp.IsAoe) ? null : target;
+#else
+            Creature? effectiveTarget = target;
+#endif
             num = ModifyDamage(card.Owner.RunState, card.CombatState, effectiveTarget, card.Owner.Creature, dv.BaseValue, dv.Props, card, null, ModifyDamageHookType.All, previewMode);
             if (effectiveTarget != null)
             {
