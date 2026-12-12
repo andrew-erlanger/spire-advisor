@@ -415,6 +415,7 @@ public sealed class Highlighter
 
     // Live Matrix Bezier targeting arc state (rank-0 card/potion -> target creature)
     private bool _hasArc;
+    private bool _hadArc;
     private Rect2 _arcSrcRect;
     private Rect2 _arcDstRect;
     private double _topProb = 1.0;
@@ -570,6 +571,7 @@ public sealed class Highlighter
                 m.Badge.AddThemeColorOverride("font_color", rank == 0 && t.Role == 0 ? new Color(0.02f, 0.06f, 0.08f) : Hud.Cream);
                 StyleBoxFlat badgeBox = (StyleBoxFlat)m.Badge.GetThemeStylebox("normal");
                 badgeBox.BgColor = t.Role == 1 ? new Color(0.06f, 0.16f, 0.22f, 0.94f) : rank == 0 ? new Color(topCol, 0.96f) : new Color(0.04f, 0.08f, 0.14f, 0.90f);
+                m.Badge.ResetSize();
             }
         }
         // Draw targeting FX above frames and badges of rank > 0, with rank-0 badges crisply on top
@@ -645,7 +647,6 @@ public sealed class Highlighter
             m.Frame.Size = r.Size + new Vector2(2 * pad, 2 * pad);
             m.Frame.Modulate = new Color(1, 1, 1, m.Rank == 0 ? pulse : 0.8f);
             m.Frame.Visible = !m.BadgeOnly;
-            m.Badge.ResetSize();
             Vector2 bs = m.Badge.Size;
             Vector2 vp = n.GetViewportRect().Size;
             Vector2 pos;
@@ -679,10 +680,14 @@ public sealed class Highlighter
         {
             _arcSrcRect = srcR;
             _arcDstRect = dstR;
+            _fxCanvas.Visible = true;
             _fxCanvas.QueueRedraw();
+            _hadArc = true;
         }
-        else if (_fxCanvas.Visible)
+        else if (_hadArc)
         {
+            _hadArc = false;
+            _fxCanvas.Visible = false;
             _fxCanvas.QueueRedraw();
         }
         UpdateCallouts(delta);
